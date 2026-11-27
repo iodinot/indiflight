@@ -50,6 +50,7 @@
 #include "flight/failsafe.h"
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
+#include "flight/mixer_ezlanding.h"
 #include "flight/mixer_init.h"
 #include "flight/mixer_tricopter.h"
 #include "flight/pid.h"
@@ -620,7 +621,25 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs)
 #endif
 
     motorMixRange = motorMixMax - motorMixMin;
-    if (mixerConfig()->mixer_type > MIXER_LEGACY) {
+    const mixerType_e type = mixerConfig()->mixer_type;
+    // Leave special motor/flight modes on the existing path. This limiter is
+    // for normal pilot-controlled Legacy PID only; INDI and NN bypass mixTable.
+    if (type == MIXER_EZLANDING && !mixerRuntime.feature3dEnabled && !launchControlActive
+        && !failsafeIsActive() && !FLIGHT_MODE(GPS_RESCUE_MODE)
+#ifdef USE_YAW_SPIN_RECOVERY
+        && !yawSpinDetected
+#endif
+    ) {
+        const float stick = fmaxf(getRcDeflectionAbs(FD_ROLL),
+            fmaxf(getRcDeflectionAbs(FD_PITCH), getRcDeflectionAbs(FD_YAW)));
+        const ezLandingMix_t mix = ezLandingMix(throttle, motorMixMin, motorMixMax, stick,
+            mixerConfig()->ez_landing_limit * 0.01f, mixerConfig()->ez_landing_threshold * 0.01f);
+        for (int i = 0; i < mixerRuntime.motorCount; ++i) {
+            motorMix[i] *= mix.scale;
+        }
+        throttle = mix.throttle;
+        motorMixRange = mix.range;
+    } else if (type == MIXER_LINEAR || type == MIXER_DYNAMIC) {
         applyMixerAdjustmentLinear(motorMix, airmodeEnabled);
     } else {
         applyMixerAdjustment(motorMix, motorMixMin, motorMixMax, airmodeEnabled);

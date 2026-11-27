@@ -35,6 +35,11 @@
 #include "flight/indi.h"
 #include "flight/trajectory_tracker.h"
 
+#if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+#include "flight/ekf.h"
+#include "flight/position_hold.h"
+#endif
+
 #ifdef USE_POS_CTL
 
 #ifndef USE_GPS_PI
@@ -127,7 +132,41 @@ void resetIterms(void) {
 void updatePosCtl(timeUs_t current) {
     timeDelta_t timeInDeadreckoning = cmpTimeUs(current, extLatestMsgTime);
 
-    if ((posSetpointState == EXT_POS_NO_SIGNAL) 
+    bool forceFallback = false;
+#if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+    static positionHoldState_e localHold;
+    static pos_setpoint_ned_t localTarget;
+    const bool selected = FLIGHT_MODE(POSITION_MODE);
+    const bool armed = ARMING_FLAG(ARMED);
+    const bool estimateValid = ekf_initialized && ekfConfig()->use_position_estimate &&
+        isfinite(posEstNed.V.X) && isfinite(posEstNed.V.Y) && isfinite(posEstNed.V.Z);
+    const bool haveFix = estimateValid && extPosState != EXT_POS_NO_SIGNAL &&
+        timeInDeadreckoning >= 0 && timeInDeadreckoning < EXT_POS_TIMEOUT_US;
+    const bool canCapture = haveFix && timeInDeadreckoning <= EXT_POS_TIMEOUT_US / 2;
+    const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix);
+    if (hold == POSITION_HOLD_CAPTURE) {
+        localTarget = (pos_setpoint_ned_t) {
+            .pos = posEstNed,
+            .psi = getYawWithoutSingularity(),
+            .trackPsi = true,
+        };
+        resetIterms();
+    }
+    if (hold == POSITION_HOLD_CAPTURE || hold == POSITION_HOLD_KEEP) {
+        posSpNed = localTarget;
+        posSetpointState = EXT_POS_STILL_VALID;
+    } else if (hold == POSITION_HOLD_FALLBACK) {
+        forceFallback = true;
+        resetIterms();
+    } else if (!selected && localTarget.trackPsi) {
+        // Do not leave a local hold command in the shared external target on mode exit.
+        posSetpointState = EXT_POS_NO_SIGNAL;
+        localTarget.trackPsi = false;
+        resetIterms();
+    }
+#endif
+
+    if (forceFallback || (posSetpointState == EXT_POS_NO_SIGNAL)
         || (timeInDeadreckoning > DEADRECKONING_TIMEOUT_DESCEND_SLOWLY_US)) {
         // panic and level craft in slight downwards motion
         accSpNedFromPos.V.X = 0.f;

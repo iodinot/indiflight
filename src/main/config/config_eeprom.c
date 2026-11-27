@@ -32,6 +32,7 @@
 #include "config/config_eeprom.h"
 #include "config/config_streamer.h"
 #include "pg/pg.h"
+#include "pg/pg_ids.h"
 #include "config/config.h"
 
 #ifdef CONFIG_IN_SDCARD
@@ -426,6 +427,7 @@ bool loadEEPROM(void)
     bool success = true;
 
     PG_FOREACH(reg) {
+        bool migrated = false;
         const configRecord_t *rec = findEEPROM(reg, CR_CLASSICATION_SYSTEM);
         if (rec) {
             // config from EEPROM is available, use it to initialize PG. pgLoad will handle version mismatch
@@ -435,9 +437,23 @@ bool loadEEPROM(void)
         } else {
             pgReset(reg);
 
-            success = false;
+#if defined(USE_EKF) && defined(USE_EKF_CONFIG_MIGRATION)
+            // NXTPX4V2 previously shipped without this optional parameter group.
+            // Adding it must not discard the existing airframe configuration.
+            if (pgN(reg) == PG_EKF_CONFIG) {
+                migrated = true;
+            } else
+#endif
+            {
+                success = false;
+            }
         }
         *reg->fnv_hash = fnv_update(FNV_OFFSET_BASIS, reg->address, pgSize(reg));
+        if (migrated) {
+            // Ensure the next save writes the new record, even if its values
+            // still equal the reset defaults.
+            *reg->fnv_hash ^= 1;
+        }
     }
 
     return success;

@@ -69,6 +69,7 @@
 #include "flight/imu.h"
 #include "flight/mixer.h"
 #include "flight/mixer_init.h"
+#include "flight/motor_test.h"
 #include "flight/pid.h"
 #include "flight/indi.h"
 #include "flight/indi_init.h"
@@ -1455,6 +1456,10 @@ FAST_CODE void taskFiltering(timeUs_t currentTimeUs)
 
 static FAST_CODE_NOINLINE void subTaskInnerLoopApplyToActuators(timeUs_t currentTimeUs) {
     UNUSED(currentTimeUs);
+
+#ifdef USE_MOTOR_TEST_TIMEOUT
+    motorTestUpdate(currentTimeUs, ARMING_FLAG(ARMED));
+#endif
 
     // this is the disarm safety!
     if (!ARMING_FLAG(ARMED)) {
