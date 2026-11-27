@@ -50,6 +50,13 @@ sdcard_sdio_unittest_DEFINES := \
         DMA_Stream_TypeDef=DMA_Channel_TypeDef \
         SDCARD_SDIO_DMA_OPT=0
 
+mtf01p_unittest_SRC := \
+        $(USER_DIR)/io/mtf01p.c \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c
+
+mtf01p_unittest_DEFINES := USE_MTF01P=
+
 motor_test_timeout_unittest_SRC := \
         $(USER_DIR)/flight/motor_test.c
 

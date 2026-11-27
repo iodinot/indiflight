@@ -193,6 +193,9 @@ typedef enum {
 #endif
 
     /* Count of real tasks */
+#ifdef USE_MTF01P
+    TASK_MTF01P,
+#endif
     TASK_COUNT,
 
     /* Service task IDs */

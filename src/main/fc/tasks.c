@@ -87,6 +87,9 @@
 
 #include "msp/msp.h"
 #include "msp/msp_serial.h"
+#ifdef USE_MTF01P
+#include "io/mtf01p.h"
+#endif
 
 #include "osd/osd.h"
 
@@ -168,6 +171,22 @@ static void taskHandleSerial(timeUs_t currentTimeUs)
     bool evaluateMspData = ARMING_FLAG(ARMED) ? MSP_SKIP_NON_MSP_DATA : MSP_EVALUATE_NON_MSP_DATA;
     mspSerialProcess(evaluateMspData, mspFcProcessCommand, mspFcProcessReply);
 }
+
+#ifdef USE_MTF01P
+static serialPort_t *mtf01pPort;
+
+static void taskMtf01p(timeUs_t currentTimeUs)
+{
+    const uint32_t waiting = serialRxBytesWaiting(mtf01pPort);
+    mtf01pPoll(currentTimeUs, waiting);
+
+    // At 115200 8N1 the UART can deliver about 23 bytes in a 2 ms task period.
+    for (uint32_t count = 0; count < waiting && count < 96; count++) {
+        const uint8_t byte = serialRead(mtf01pPort);
+        mtf01pReceiveByte(byte, micros());
+    }
+}
+#endif
 
 static void taskBatteryAlerts(timeUs_t currentTimeUs)
 {
@@ -411,6 +430,9 @@ task_attribute_t task_attributes[TASK_COUNT] = {
     [TASK_SYSTEM] = DEFINE_TASK("SYSTEM", "LOAD", NULL, taskSystemLoad, TASK_PERIOD_HZ(10), TASK_PRIORITY_MEDIUM_HIGH),
     [TASK_MAIN] = DEFINE_TASK("SYSTEM", "UPDATE", NULL, taskMain, TASK_PERIOD_HZ(1000), TASK_PRIORITY_MEDIUM_HIGH),
     [TASK_SERIAL] = DEFINE_TASK("SERIAL", NULL, NULL, taskHandleSerial, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW), // 100 Hz should be enough to flush up to 115 bytes @ 115200 baud
+#ifdef USE_MTF01P
+    [TASK_MTF01P] = DEFINE_TASK("MTF01P", NULL, NULL, taskMtf01p, TASK_PERIOD_HZ(500), TASK_PRIORITY_MEDIUM),
+#endif
     [TASK_BATTERY_ALERTS] = DEFINE_TASK("BATTERY_ALERTS", NULL, NULL, taskBatteryAlerts, TASK_PERIOD_HZ(5), TASK_PRIORITY_MEDIUM),
     [TASK_BATTERY_VOLTAGE] = DEFINE_TASK("BATTERY_VOLTAGE", NULL, NULL, batteryUpdateVoltage, TASK_PERIOD_HZ(SLOW_VOLTAGE_TASK_FREQ_HZ), TASK_PRIORITY_MEDIUM), // Freq may be updated in tasksInit
     [TASK_BATTERY_CURRENT] = DEFINE_TASK("BATTERY_CURRENT", NULL, NULL, batteryUpdateCurrentMeter, TASK_PERIOD_HZ(50), TASK_PRIORITY_MEDIUM),
@@ -557,6 +579,16 @@ void tasksInit(void)
 
     setTaskEnabled(TASK_SERIAL, true);
     rescheduleTask(TASK_SERIAL, TASK_PERIOD_HZ(serialConfig()->serial_update_rate_hz));
+
+#ifdef USE_MTF01P
+    const serialPortConfig_t *flowConfig = findSerialPortConfig(FUNCTION_MTF01P);
+    if (flowConfig && flowConfig->functionMask == FUNCTION_MTF01P
+        && flowConfig->identifier >= SERIAL_PORT_USART1 && flowConfig->identifier <= SERIAL_PORT_USART8) {
+        mtf01pPort = openSerialPort(flowConfig->identifier, FUNCTION_MTF01P, NULL, NULL, 115200, MODE_RX, SERIAL_NOT_INVERTED);
+    }
+    mtf01pInit(mtf01pPort ? mtf01pPort->identifier : MTF01P_NO_PORT);
+    setTaskEnabled(TASK_MTF01P, mtf01pPort != NULL);
+#endif
 
     const bool useBatteryVoltage = batteryConfig()->voltageMeterSource != VOLTAGE_METER_NONE;
     setTaskEnabled(TASK_BATTERY_VOLTAGE, useBatteryVoltage);

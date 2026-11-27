@@ -106,6 +106,9 @@
 #include "io/gps.h"
 #include "io/ledstrip.h"
 #include "io/serial.h"
+#ifdef USE_MTF01P
+#include "io/mtf01p.h"
+#endif
 #include "io/serial_4way.h"
 #include "io/servos.h"
 #include "io/transponder_ir.h"
@@ -4372,6 +4375,35 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         ret = MSP_RESULT_ACK;
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
+#ifdef USE_MTF01P
+    } else if (cmdMSP == MSP2_INDI_MTF01P_STATUS) {
+        if (sbufBytesRemaining(src)) {
+            return MSP_RESULT_ERROR;
+        }
+
+        const mtf01pStatus_t *flow = mtf01pGetStatus();
+        sbufWriteU8(dst, 1); // response version
+        sbufWriteU8(dst, flow->portIdentifier);
+        sbufWriteU8(dst, mtf01pGetFlags());
+        sbufWriteU8(dst, flow->range.quality);
+        sbufWriteU8(dst, flow->flow.quality);
+        sbufWriteU8(dst, flow->range.direction);
+        sbufWriteU8(dst, flow->flow.direction);
+        sbufWriteU32(dst, flow->range.receivedAtUs);
+        sbufWriteU32(dst, flow->flow.receivedAtUs);
+        sbufWriteU32(dst, flow->range.intervalUs);
+        sbufWriteU32(dst, flow->flow.intervalUs);
+        sbufWriteU32(dst, flow->range.frames);
+        sbufWriteU32(dst, flow->flow.frames);
+        sbufWriteU32(dst, flow->crcErrors);
+        sbufWriteU32(dst, flow->lengthErrors);
+        sbufWriteU32(dst, flow->partialTimeouts);
+        sbufWriteU32(dst, flow->otherFrames);
+        sbufWriteU32(dst, flow->maxRxBacklog);
+        sbufWriteU32(dst, (uint32_t)flow->range.value[0]);
+        sbufWriteU32(dst, (uint32_t)flow->flow.value[0]);
+        sbufWriteU32(dst, (uint32_t)flow->flow.value[1]);
+#endif
 #ifdef USE_MSP_BLACKBOX_SD_EXPORT
     } else if (cmdMSP == MSP2_INDI_BLACKBOX_SD_EXPORT) {
         // Keep exports off telemetry links, MSP-over-MSP and other UARTs.
