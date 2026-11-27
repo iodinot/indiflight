@@ -81,7 +81,13 @@ ekf_config_migration_unittest_SRC := \
         $(USER_DIR)/common/streambuf.c
 
 ekf_config_migration_unittest_INCLUDE_DIRS := $(TEST_DIR)/ekf_config_migration
-ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION=
+ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION= USE_LEGACY_PID_POSITION=
+
+legacy_position_unittest_SRC := \
+        $(USER_DIR)/flight/legacy_position.c \
+        $(USER_DIR)/common/maths.c
+
+legacy_position_unittest_DEFINES := USE_LEGACY_PID_POSITION=
 
 alignsensor_unittest_SRC := \
 		$(USER_DIR)/sensors/boardalignment.c \

@@ -9,6 +9,7 @@ extern "C" {
 #include "config/config_streamer.h"
 #include "drivers/system.h"
 #include "flight/ekf.h"
+#include "flight/legacy_position.h"
 #include "pg/pg.h"
 #include "pg/pg_ids.h"
 
@@ -100,6 +101,7 @@ TEST_F(EkfConfigMigration, MissingNewEkfGroupPreservesExistingAirframe)
     EXPECT_EQ(600u, savedAirframeConfig()->motorProtocol);
     EXPECT_EQ(1, savedEkfConfig()->use_attitude_estimate);
     EXPECT_EQ(1, savedEkfConfig()->use_position_estimate);
+    EXPECT_EQ(0, legacyPositionConfig()->hoverThrottle);
 }
 
 TEST_F(EkfConfigMigration, NextSavePersistsNewGroupWithoutChangingDefaults)
@@ -111,7 +113,7 @@ TEST_F(EkfConfigMigration, NextSavePersistsNewGroupWithoutChangingDefaults)
     ASSERT_EQ(0u, failureCalls);
     ASSERT_EQ(1u, writeCalls);
     ASSERT_TRUE(isEEPROMStructureValid());
-    EXPECT_EQ(2u + 6u + sizeof(savedAirframeConfig_t) + 6u + sizeof(ekfConfig_t) + 4u,
+    EXPECT_EQ(2u + 6u + sizeof(savedAirframeConfig_t) + 6u + sizeof(ekfConfig_t) + 6u + sizeof(legacyPositionConfig_t) + 4u,
               writeOffset);
     pgResetAll();
     ASSERT_TRUE(loadEEPROM());
@@ -129,6 +131,16 @@ TEST_F(EkfConfigMigration, ExistingEkfOutputChoicesArePreserved)
     ASSERT_TRUE(loadEEPROM());
     EXPECT_EQ(0, savedEkfConfig()->use_attitude_estimate);
     EXPECT_EQ(0, savedEkfConfig()->use_position_estimate);
+}
+
+TEST_F(EkfConfigMigration, ExistingLegacyHoverCalibrationPersists)
+{
+    addAirframe();
+    const legacyPositionConfig_t hover = { 400 };
+    addRecord(PG_LEGACY_POSITION, &hover, sizeof(hover));
+    finishImage();
+    ASSERT_TRUE(loadEEPROM());
+    EXPECT_EQ(400, legacyPositionConfig()->hoverThrottle);
 }
 
 TEST_F(EkfConfigMigration, MissingExistingGroupStillFails)

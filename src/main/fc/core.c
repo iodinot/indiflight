@@ -71,6 +71,10 @@
 #include "flight/mixer_init.h"
 #include "flight/motor_test.h"
 #include "flight/pid.h"
+#ifdef USE_LEGACY_PID_POSITION
+#include "flight/legacy_position.h"
+#include "flight/pos_ctl.h"
+#endif
 #include "flight/indi.h"
 #include "flight/indi_init.h"
 #include "flight/catapult.h"
@@ -1054,8 +1058,34 @@ void processRxModes(timeUs_t currentTimeUs)
     }
 #endif
 
+#ifdef USE_INDI
+    // if we have INDI support compiled in, then we allow an RC switch to enable
+    // legacy PIDs
+    if (IS_RC_MODE_ACTIVE(BOXPIDCTL)) {
+        if (!FLIGHT_MODE(PID_MODE)) {
+            ENABLE_FLIGHT_MODE(PID_MODE);
+            initEscEndpoints(); // to use or not use output limit in mixer
+        }
+    } else {
+        if (FLIGHT_MODE(PID_MODE)) {
+            DISABLE_FLIGHT_MODE(PID_MODE);
+            initEscEndpoints();
+        }
+    }
+#endif
+
 #ifdef USE_POS_CTL
-    if (IS_RC_MODE_ACTIVE(BOXPOSCTL)) {// && sensors(SENSOR_ACC)) {
+#ifdef USE_LEGACY_PID_POSITION
+    const bool legacyPositionAllowed = !FLIGHT_MODE(PID_MODE)
+        || (legacyPositionConfig()->hoverThrottle > 0 && legacyPositionConfig()->hoverThrottle < 1000
+            && ARMING_FLAG(ARMED) && rxIsReceivingSignal() && !failsafeIsActive()
+            && !FLIGHT_MODE(GPS_RESCUE_MODE) && !isLaunchControlActive() && !isFlipOverAfterCrashActive()
+            && !featureIsEnabled(FEATURE_3D) && !isFixedWing()
+            && (FLIGHT_MODE(POSITION_MODE) || throttleStatus != THROTTLE_LOW));
+#else
+    const bool legacyPositionAllowed = true;
+#endif
+    if (legacyPositionAllowed && IS_RC_MODE_ACTIVE(BOXPOSCTL)) {// && sensors(SENSOR_ACC)) {
         // logic can be improved by considering ext_pos_state. this logic means
         // that whenever external pos drops out, we will get a 1 0 0 0 attitude
         // command, but no automatic piloted-fallback
@@ -1068,7 +1098,11 @@ void processRxModes(timeUs_t currentTimeUs)
                 stopTrajectoryTracker();
             }
 #endif
-            if (extPosState >= EXT_POS_STILL_VALID) {
+            if (extPosState >= EXT_POS_STILL_VALID
+#ifdef USE_LEGACY_PID_POSITION
+                && (!FLIGHT_MODE(PID_MODE) || posCtlCanCaptureLocalHold(currentTimeUs))
+#endif
+            ) {
                 ENABLE_FLIGHT_MODE(POSITION_MODE);
             }
         }
@@ -1124,21 +1158,6 @@ void processRxModes(timeUs_t currentTimeUs)
     }
 #endif
 
-#ifdef USE_INDI
-    // if we have INDI support compiled in, then we allow an RC switch to enable
-    // legacy PIDs
-    if (IS_RC_MODE_ACTIVE(BOXPIDCTL)) {
-        if (!FLIGHT_MODE(PID_MODE)) {
-            ENABLE_FLIGHT_MODE(PID_MODE);
-            initEscEndpoints(); // to use or not use output limit in mixer
-        }
-    } else {
-        if (FLIGHT_MODE(PID_MODE)) {
-            DISABLE_FLIGHT_MODE(PID_MODE);
-            initEscEndpoints();
-        }
-    }
-#endif
 
 #ifdef USE_NN_CONTROL
     // intended behaviour: try to activate NN once when switch is flipped.
@@ -1292,8 +1311,15 @@ bool isTouchingGround(void) {
 
     bool throttleLow = true;
     if (FLIGHT_MODE(POSITION_MODE)) {
-        // new flight mode
-        throttleLow = indiRun.spfSpBody.V.Z > -3.f; // N/kg (ie. m/s^2)
+#ifdef USE_LEGACY_PID_POSITION
+        if (FLIGHT_MODE(PID_MODE)) {
+            const legacyPositionSetpoint_t *position = legacyPositionGetSetpoint();
+            throttleLow = position ? spfSpBodyFromPos.V.Z > -3.f : calculateThrottleStatus() == THROTTLE_LOW;
+        } else
+#endif
+        {
+            throttleLow = indiRun.spfSpBody.V.Z > -3.f;
+        }
 #ifdef USE_GPS_RESCUE
     } else if (FLIGHT_MODE(GPS_RESCUE_MODE)) {
         // existing GPS rescue, no idea if works, never tried
@@ -1537,6 +1563,24 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
     DEBUG_SET(DEBUG_PIDLOOP, 0, micros() - currentTimeUs);
 
     subTaskRcCommand(currentTimeUs);
+
+#ifdef USE_LEGACY_PID_POSITION
+    bool positionTransition;
+    if (FLIGHT_MODE(PID_MODE) && FLIGHT_MODE(POSITION_MODE) && ARMING_FLAG(ARMED)
+        && !failsafeIsActive() && !FLIGHT_MODE(GPS_RESCUE_MODE | NN_MODE)
+        && !isLaunchControlActive() && !isFlipOverAfterCrashActive() && posCtlHasLocalHoldCommand()) {
+        fp_quaternion_t attitudeEstimate;
+        getAttitudeQuaternion(&attitudeEstimate);
+        positionTransition = legacyPositionUpdate(&attSpNedFromPos, &attitudeEstimate, &rateSpBodyFromPos,
+            posSpNed.trackPsi, spfSpBodyFromPos.V.Z, pidRuntime.levelGain, posRuntime.yaw_p,
+            currentControlRateProfile->rate_limit, legacyPositionConfig()->hoverThrottle, currentTimeUs);
+    } else {
+        positionTransition = legacyPositionClear();
+    }
+    if (positionTransition) {
+        pidResetIterm();
+    }
+#endif
 
     uint8_t numMotors = getMotorCount();
     for (int motor = 0; motor < MAX_SUPPORTED_MOTORS; motor++) {

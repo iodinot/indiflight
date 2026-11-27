@@ -438,13 +438,13 @@ bool loadEEPROM(void)
             pgReset(reg);
 
 #if defined(USE_EKF) && defined(USE_EKF_CONFIG_MIGRATION)
-            // NXTPX4V2 previously shipped without this optional parameter group.
-            // Adding it must not discard the existing airframe configuration.
-            if (pgN(reg) == PG_EKF_CONFIG) {
-                migrated = true;
-            } else
+            // Existing airframes may predate these optional groups.
+            migrated |= pgN(reg) == PG_EKF_CONFIG;
 #endif
-            {
+#ifdef USE_LEGACY_PID_POSITION
+            migrated |= pgN(reg) == PG_LEGACY_POSITION;
+#endif
+            if (!migrated) {
                 success = false;
             }
         }

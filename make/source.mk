@@ -105,6 +105,7 @@ COMMON_SRC = \
             flight/mixer_tricopter.c \
             flight/pid.c \
             flight/pid_init.c \
+            flight/legacy_position.c \
             flight/pos_ctl.c \
             flight/indi.c \
             flight/indi_init.c \

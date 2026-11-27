@@ -54,6 +54,9 @@
 #include "flight/mixer_init.h"
 #include "flight/mixer_tricopter.h"
 #include "flight/pid.h"
+#ifdef USE_LEGACY_PID_POSITION
+#include "flight/legacy_position.h"
+#endif
 #include "flight/rpm_filter.h"
 
 #include "pg/rx.h"
@@ -497,6 +500,16 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs)
 {
     // Find min and max throttle based on conditions. Throttle has to be known before mixing
     calculateThrottleAndCurrentMotorEndpoints(currentTimeUs);
+#ifdef USE_LEGACY_PID_POSITION
+    const legacyPositionSetpoint_t *position = legacyPositionGetSetpoint();
+    const bool fromPosition = position != NULL;
+    if (position) {
+        const float manualThrottle = constrainf((rcCommand[THROTTLE] - PWM_RANGE_MIN) / (float)PWM_RANGE, 0.f, 1.f);
+        throttle = manualThrottle + (position->throttle - manualThrottle) * position->throttleBlend;
+    }
+#else
+    const bool fromPosition = false;
+#endif
 
     if (isFlipOverAfterCrashActive()) {
         applyFlipOverAfterCrashModeToMotors();
@@ -555,7 +568,9 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs)
 #if defined(USE_THROTTLE_BOOST)
     if (throttleBoost > 0.0f) {
         const float throttleHpf = throttle - pt1FilterApply(&throttleLpf, throttle);
-        throttle = constrainf(throttle + throttleBoost * throttleHpf, 0.0f, 1.0f);
+        if (!fromPosition) {
+            throttle = constrainf(throttle + throttleBoost * throttleHpf, 0.0f, 1.0f);
+        }
     }
 #endif
 
@@ -624,7 +639,7 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs)
     const mixerType_e type = mixerConfig()->mixer_type;
     // Leave special motor/flight modes on the existing path. This limiter is
     // for normal pilot-controlled Legacy PID only; INDI and NN bypass mixTable.
-    if (type == MIXER_EZLANDING && !mixerRuntime.feature3dEnabled && !launchControlActive
+    if (type == MIXER_EZLANDING && !fromPosition && !mixerRuntime.feature3dEnabled && !launchControlActive
         && !failsafeIsActive() && !FLIGHT_MODE(GPS_RESCUE_MODE)
 #ifdef USE_YAW_SPIN_RECOVERY
         && !yawSpinDetected
@@ -646,7 +661,7 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs)
     }
 
     if (featureIsEnabled(FEATURE_MOTOR_STOP)
-        && ARMING_FLAG(ARMED)
+        && !fromPosition && ARMING_FLAG(ARMED)
         && !mixerRuntime.feature3dEnabled
         && !airmodeEnabled
         && !FLIGHT_MODE(GPS_RESCUE_MODE)   // disable motor_stop while GPS Rescue is active

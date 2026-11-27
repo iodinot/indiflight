@@ -62,6 +62,9 @@
 #include "sensors/gyro.h"
 
 #include "pid.h"
+#ifdef USE_LEGACY_PID_POSITION
+#include "flight/legacy_position.h"
+#endif
 
 typedef enum {
     LEVEL_MODE_OFF = 0,
@@ -503,8 +506,8 @@ static FAST_CODE_NOINLINE void handleCrashRecovery(
 }
 
 static FAST_CODE_NOINLINE void detectAndSetCrashRecovery(
-    const pidCrashRecovery_e crash_recovery, const int axis,
-    const timeUs_t currentTimeUs, const float delta, const float errorRate)
+    const pidCrashRecovery_e crash_recovery,
+    const timeUs_t currentTimeUs, const float delta, const float errorRate, const float requestedRate)
 {
     // if crash recovery is on and accelerometer enabled and there is no gyro overflow, then check for a crash
     // no point in trying to recover if the crash is so severe that the gyro overflows
@@ -513,7 +516,7 @@ static FAST_CODE_NOINLINE void detectAndSetCrashRecovery(
             if (getMotorMixRange() >= 1.0f && !pidRuntime.inCrashRecoveryMode
                 && fabsf(delta) > pidRuntime.crashDtermThreshold
                 && fabsf(errorRate) > pidRuntime.crashGyroThreshold
-                && fabsf(getSetpointRate(axis)) < pidRuntime.crashSetpointThreshold) {
+                && fabsf(requestedRate) < pidRuntime.crashSetpointThreshold) {
                 if (crash_recovery == PID_CRASH_RECOVERY_DISARM) {
                     setArmingDisabled(ARMING_DISABLED_CRASH_DETECTED);
                     disarm(DISARM_REASON_CRASH_PROTECTION);
@@ -523,7 +526,7 @@ static FAST_CODE_NOINLINE void detectAndSetCrashRecovery(
                 }
             }
             if (pidRuntime.inCrashRecoveryMode && cmpTimeUs(currentTimeUs, pidRuntime.crashDetectedAtUs) < pidRuntime.crashTimeDelayUs && (fabsf(errorRate) < pidRuntime.crashGyroThreshold
-                || fabsf(getSetpointRate(axis)) > pidRuntime.crashSetpointThreshold)) {
+                || fabsf(requestedRate) > pidRuntime.crashSetpointThreshold)) {
                 pidRuntime.inCrashRecoveryMode = false;
                 BEEP_OFF;
             }
@@ -844,7 +847,12 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 #endif
 
     const bool launchControlActive = isLaunchControlActive();
-
+#ifdef USE_LEGACY_PID_POSITION
+    const legacyPositionSetpoint_t *position = legacyPositionGetSetpoint();
+    const bool fromPosition = position != NULL;
+#else
+    const bool fromPosition = false;
+#endif
 #if defined(USE_ACC)
     static timeUs_t levelModeStartTimeUs = 0;
     static bool gpsRescuePreviousState = false;
@@ -935,21 +943,26 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
     for (int axis = FD_ROLL; axis <= FD_YAW; ++axis) {
 
         float currentPidSetpoint = getSetpointRate(axis);
+#ifdef USE_LEGACY_PID_POSITION
+        if (position) {
+            currentPidSetpoint = position->rateDps.A[axis];
+        }
+#endif
         if (pidRuntime.maxVelocity[axis]) {
             currentPidSetpoint = accelerationLimit(axis, currentPidSetpoint);
         }
         // Yaw control is GYRO based, direct sticks control is applied to rate PID
         // When Race Mode is active PITCH control is also GYRO based in level or horizon mode
 #if defined(USE_ACC)
-        if ((levelMode == LEVEL_MODE_R && axis == FD_ROLL)
-            || (levelMode == LEVEL_MODE_RP && (axis == FD_ROLL || axis ==  FD_PITCH)) ) {
+        if (!fromPosition && ((levelMode == LEVEL_MODE_R && axis == FD_ROLL)
+            || (levelMode == LEVEL_MODE_RP && (axis == FD_ROLL || axis == FD_PITCH)))) {
             currentPidSetpoint = pidLevel(axis, pidProfile, angleTrim, currentPidSetpoint, horizonLevelStrength);
             DEBUG_SET(DEBUG_ATTITUDE, axis - FD_ROLL + 2, currentPidSetpoint);
         }
 #endif
 
 #ifdef USE_ACRO_TRAINER
-        if ((axis != FD_YAW) && pidRuntime.acroTrainerActive && !pidRuntime.inCrashRecoveryMode && !launchControlActive) {
+        if (!fromPosition && (axis != FD_YAW) && pidRuntime.acroTrainerActive && !pidRuntime.inCrashRecoveryMode && !launchControlActive) {
             currentPidSetpoint = applyAcroTrainer(axis, angleTrim, currentPidSetpoint);
         }
 #endif // USE_ACRO_TRAINER
@@ -1045,7 +1058,8 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
 #if defined(USE_ACC)
             if (cmpTimeUs(currentTimeUs, levelModeStartTimeUs) > CRASH_RECOVERY_DETECTION_DELAY_US) {
-                detectAndSetCrashRecovery(pidProfile->crash_recovery, axis, currentTimeUs, delta, errorRate);
+                const float requestedRate = fromPosition ? currentPidSetpoint : getSetpointRate(axis);
+                detectAndSetCrashRecovery(pidProfile->crash_recovery, currentTimeUs, delta, errorRate, requestedRate);
             }
 #endif
 
@@ -1096,7 +1110,7 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 #endif
 
         // no feedforward in launch control
-        float feedforwardGain = launchControlActive ? 0.0f : pidRuntime.pidCoefficient[axis].Kf;
+        float feedforwardGain = launchControlActive || fromPosition ? 0.0f : pidRuntime.pidCoefficient[axis].Kf;
         if (feedforwardGain > 0) {
             // halve feedforward in Level mode since stick sensitivity is weaker by about half
             feedforwardGain *= FLIGHT_MODE(ANGLE_MODE) ? 0.5f : 1.0f;
@@ -1174,7 +1188,7 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
     // Disable PID control if at zero throttle or if gyro overflow detected
     // This may look very innefficient, but it is done on purpose to always show real CPU usage as in flight
-    if (!pidRuntime.pidStabilisationEnabled || gyroOverflowDetected()) {
+    if ((!pidRuntime.pidStabilisationEnabled && !fromPosition) || gyroOverflowDetected()) {
         for (int axis = FD_ROLL; axis <= FD_YAW; ++axis) {
             pidData[axis].P = 0;
             pidData[axis].I = 0;
@@ -1183,7 +1197,7 @@ void FAST_CODE pidController(const pidProfile_t *pidProfile, timeUs_t currentTim
 
             pidData[axis].Sum = 0;
         }
-    } else if (pidRuntime.zeroThrottleItermReset) {
+    } else if (pidRuntime.zeroThrottleItermReset && !fromPosition) {
         pidResetIterm();
     }
 }

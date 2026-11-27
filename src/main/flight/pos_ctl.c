@@ -129,6 +129,30 @@ void resetIterms(void) {
     velIError.V.Z = 0.f;
 }
 
+#if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+static bool posCtlLocalEstimateUsable(timeDelta_t poseAge)
+{
+    return ekf_initialized && ekfConfig()->use_position_estimate
+        && isfinite(posEstNed.V.X) && isfinite(posEstNed.V.Y) && isfinite(posEstNed.V.Z)
+        && extPosState != EXT_POS_NO_SIGNAL && poseAge >= 0 && poseAge < EXT_POS_TIMEOUT_US;
+}
+#endif
+
+#ifdef USE_LEGACY_PID_POSITION
+static bool localHoldCommand;
+
+bool posCtlCanCaptureLocalHold(timeUs_t now)
+{
+    const timeDelta_t age = cmpTimeUs(now, extLatestMsgTime);
+    return posCtlLocalEstimateUsable(age) && age <= EXT_POS_TIMEOUT_US / 2;
+}
+
+bool posCtlHasLocalHoldCommand(void)
+{
+    return localHoldCommand;
+}
+#endif
+
 void updatePosCtl(timeUs_t current) {
     timeDelta_t timeInDeadreckoning = cmpTimeUs(current, extLatestMsgTime);
 
@@ -138,12 +162,16 @@ void updatePosCtl(timeUs_t current) {
     static pos_setpoint_ned_t localTarget;
     const bool selected = FLIGHT_MODE(POSITION_MODE);
     const bool armed = ARMING_FLAG(ARMED);
-    const bool estimateValid = ekf_initialized && ekfConfig()->use_position_estimate &&
-        isfinite(posEstNed.V.X) && isfinite(posEstNed.V.Y) && isfinite(posEstNed.V.Z);
-    const bool haveFix = estimateValid && extPosState != EXT_POS_NO_SIGNAL &&
-        timeInDeadreckoning >= 0 && timeInDeadreckoning < EXT_POS_TIMEOUT_US;
+    const bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
     const bool canCapture = haveFix && timeInDeadreckoning <= EXT_POS_TIMEOUT_US / 2;
     const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix);
+#ifdef USE_LEGACY_PID_POSITION
+    if (!selected || !armed) {
+        localHoldCommand = false;
+    } else if (hold == POSITION_HOLD_CAPTURE) {
+        localHoldCommand = true;
+    }
+#endif
     if (hold == POSITION_HOLD_CAPTURE) {
         localTarget = (pos_setpoint_ned_t) {
             .pos = posEstNed,

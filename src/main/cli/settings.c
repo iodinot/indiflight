@@ -64,6 +64,9 @@
 #include "flight/rpm_filter.h"
 #include "flight/servos.h"
 #include "flight/pos_ctl.h"
+#ifdef USE_LEGACY_PID_POSITION
+#include "flight/legacy_position.h"
+#endif
 #include "flight/indi.h"
 #include "flight/catapult.h"
 #include "flight/learner.h"
@@ -1301,6 +1304,9 @@ const clivalue_t valueTable[] = {
     { PARAM_NAME_INDI_WLS_ACT_PREFERRED_STATE,          VAR_INT8 | PROFILE_INDI_VALUE | MODE_ARRAY, .config.array.length = MAXU, PG_INDI_PROFILE, offsetof(indiProfile_t, u_pref) },
 #endif
 
+#ifdef USE_LEGACY_PID_POSITION
+    { "pos_legacy_hover_throttle", VAR_UINT16 | MASTER_VALUE, .config.minmaxUnsigned = { 0, 999 }, PG_LEGACY_POSITION, offsetof(legacyPositionConfig_t, hoverThrottle) },
+#endif
 #ifdef USE_POS_CTL
     { PARAM_NAME_POSITION_HORIZONTAL_P,           VAR_UINT8 | PROFILE_POSITION_VALUE, .config.minmaxUnsigned = { 10, ( 1 << 8 ) - 1 }, PG_POSITION_PROFILE, offsetof(positionProfile_t, horz_p) },
     { PARAM_NAME_POSITION_HORIZONTAL_I,           VAR_UINT8 | PROFILE_POSITION_VALUE, .config.minmaxUnsigned = { 2, ( 1 << 8 ) - 1 }, PG_POSITION_PROFILE, offsetof(positionProfile_t, horz_i) },
