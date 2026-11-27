@@ -107,6 +107,7 @@ COMMON_SRC = \
             flight/pid_init.c \
             flight/legacy_position.c \
             flight/pos_ctl.c \
+            flight/position_sticks.c \
             flight/indi.c \
             flight/indi_init.c \
             flight/catapult.c \

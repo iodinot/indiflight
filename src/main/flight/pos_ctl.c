@@ -36,8 +36,13 @@
 #include "flight/trajectory_tracker.h"
 
 #if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+#include "fc/rc.h"
 #include "flight/ekf.h"
+#include "flight/failsafe.h"
 #include "flight/position_hold.h"
+#include "flight/position_sticks.h"
+#include "pg/rx.h"
+#include "rx/rx.h"
 #endif
 
 #ifdef USE_POS_CTL
@@ -134,7 +139,40 @@ static bool posCtlLocalEstimateUsable(timeDelta_t poseAge)
 {
     return ekf_initialized && ekfConfig()->use_position_estimate
         && isfinite(posEstNed.V.X) && isfinite(posEstNed.V.Y) && isfinite(posEstNed.V.Z)
+        && isfinite(velEstNed.V.X) && isfinite(velEstNed.V.Y) && isfinite(velEstNed.V.Z)
         && extPosState != EXT_POS_NO_SIGNAL && poseAge >= 0 && poseAge < EXT_POS_TIMEOUT_US;
+}
+
+static void updateLocalPositionSticks(timeUs_t current, bool canCapture,
+    positionStickAxis_t *horizontal, positionStickAxis_t *vertical,
+    pos_setpoint_ned_t *target, bool *useVelocityXY, bool *useVelocityZ)
+{
+    target->vel = (fp_vector_t){0};
+    if (rxIsReceivingSignal() && !failsafeIsActive()) {
+        const float yaw = getYawWithoutSingularity();
+        positionStickHorizontalVelocity(getRcDeflection(ROLL), getRcDeflection(PITCH),
+            cos_approx(yaw), sin_approx(yaw), posRuntime.horz_max_v, &target->vel.V.X, &target->vel.V.Y);
+        target->vel.V.Z = positionStickVerticalVelocity(rcData[THROTTLE], rxConfig()->midrc,
+            PWM_RANGE_MIN, PWM_RANGE_MAX, posRuntime.vert_max_v_up, posRuntime.vert_max_v_down);
+    }
+
+    const bool movingXY = target->vel.V.X != 0.f || target->vel.V.Y != 0.f;
+    const bool movingZ = target->vel.V.Z != 0.f;
+    const positionStickAction_e xy = positionStickStep(horizontal, movingXY,
+        canCapture && VEC3_XY_LENGTH(velEstNed) <= POSITION_STICK_STOP_SPEED_MPS, current);
+    const positionStickAction_e z = positionStickStep(vertical, movingZ,
+        canCapture && fabsf(velEstNed.V.Z) <= POSITION_STICK_STOP_SPEED_MPS, current);
+
+    // Follow the estimate while in velocity control. The target freezes at the capture sample.
+    if (xy != POSITION_STICK_HOLD) {
+        target->pos.V.X = posEstNed.V.X;
+        target->pos.V.Y = posEstNed.V.Y;
+    }
+    if (z != POSITION_STICK_HOLD) {
+        target->pos.V.Z = posEstNed.V.Z;
+    }
+    *useVelocityXY = xy == POSITION_STICK_VELOCITY;
+    *useVelocityZ = z == POSITION_STICK_VELOCITY;
 }
 #endif
 
@@ -153,13 +191,19 @@ bool posCtlHasLocalHoldCommand(void)
 }
 #endif
 
+static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ);
+
 void updatePosCtl(timeUs_t current) {
     timeDelta_t timeInDeadreckoning = cmpTimeUs(current, extLatestMsgTime);
 
     bool forceFallback = false;
+    bool useVelocityXY = false;
+    bool useVelocityZ = false;
 #if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
     static positionHoldState_e localHold;
     static pos_setpoint_ned_t localTarget;
+    static positionStickAxis_t horizontalStick;
+    static positionStickAxis_t verticalStick;
     const bool selected = FLIGHT_MODE(POSITION_MODE);
     const bool armed = ARMING_FLAG(ARMED);
     const bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
@@ -178,9 +222,13 @@ void updatePosCtl(timeUs_t current) {
             .psi = getYawWithoutSingularity(),
             .trackPsi = true,
         };
+        horizontalStick = (positionStickAxis_t){0};
+        verticalStick = (positionStickAxis_t){0};
         resetIterms();
     }
     if (hold == POSITION_HOLD_CAPTURE || hold == POSITION_HOLD_KEEP) {
+        updateLocalPositionSticks(current, canCapture, &horizontalStick, &verticalStick,
+            &localTarget, &useVelocityXY, &useVelocityZ);
         posSpNed = localTarget;
         posSetpointState = EXT_POS_STILL_VALID;
     } else if (hold == POSITION_HOLD_FALLBACK) {
@@ -220,7 +268,7 @@ void updatePosCtl(timeUs_t current) {
             posSpNed.pos = posEstNed; // hold position
             posSetpointState = EXT_POS_NEW_MESSAGE;
 
-            posGetAccSpNed(current);
+            posGetAccSpNed(current, false, false);
             rateSpBodyFromPos.V.X = 0; // TODO: implement weathervaning?
             rateSpBodyFromPos.V.Y = 0;
             rateSpBodyFromPos.V.Z = 0;
@@ -237,7 +285,7 @@ void updatePosCtl(timeUs_t current) {
         if (!isActiveTrajectoryTracker())
 #endif
         {
-            posGetAccSpNed(current);
+            posGetAccSpNed(current, useVelocityXY, useVelocityZ);
             rateSpBodyFromPos.V.X = 0; // TODO: implement weathervaning?
             rateSpBodyFromPos.V.Y = 0;
             rateSpBodyFromPos.V.Z = 0;
@@ -248,7 +296,7 @@ void updatePosCtl(timeUs_t current) {
     posGetAttSpNedAndSpfSpBody(current);
 }
 
-void posGetAccSpNed(timeUs_t current) {
+static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ) {
     // precalculations
     float horzPCasc = posRuntime.horz_p / posRuntime.horz_d; // emulate parallel PD with Casc system
     float vertPCasc = posRuntime.vert_p / posRuntime.vert_d; // emulate parallel PD with Casc system
@@ -258,9 +306,13 @@ void posGetAccSpNed(timeUs_t current) {
     VEC3_SCALAR_MULT_ADD(posError, -1.0f, posEstNed); // extPosNed.pos
 
     // vel setpoint = posGains * posError
-    posSpNed.vel.V.X = posError.V.X * horzPCasc;
-    posSpNed.vel.V.Y = posError.V.Y * horzPCasc;
-    posSpNed.vel.V.Z = posError.V.Z * vertPCasc;
+    if (!useVelocityXY) {
+        posSpNed.vel.V.X = posError.V.X * horzPCasc;
+        posSpNed.vel.V.Y = posError.V.Y * horzPCasc;
+    }
+    if (!useVelocityZ) {
+        posSpNed.vel.V.Z = posError.V.Z * vertPCasc;
+    }
 
     // constrain magnitude here
     VEC3_CONSTRAIN_XY_LENGTH(posSpNed.vel, posRuntime.horz_max_v);

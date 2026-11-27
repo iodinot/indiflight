@@ -97,6 +97,5 @@ void updatePosCtl(timeUs_t current);
 bool posCtlHasLocalHoldCommand(void);
 bool posCtlCanCaptureLocalHold(timeUs_t now);
 #endif
-void posGetAccSpNed(timeUs_t current);
 void posGetAttSpNedAndSpfSpBody(timeUs_t current);
 void posGetRateSpBody(timeUs_t current);

@@ -89,6 +89,8 @@ legacy_position_unittest_SRC := \
 
 legacy_position_unittest_DEFINES := USE_LEGACY_PID_POSITION=
 
+position_sticks_unittest_SRC := $(USER_DIR)/flight/position_sticks.c
+
 alignsensor_unittest_SRC := \
 		$(USER_DIR)/sensors/boardalignment.c \
 		$(USER_DIR)/common/sensor_alignment.c \
