@@ -85,14 +85,15 @@ static bool sdcardSdio_isFunctional(void)
  */
 static void sdcard_reset(void)
 {
-    if (SD_Init() != 0) {
-        sdcard.failureCount++;
-        if (sdcard.failureCount >= SDCARD_MAX_CONSECUTIVE_FAILURES || !sdcard_isInserted()) {
-            sdcard.state = SDCARD_STATE_NOT_PRESENT;
-        } else {
-            sdcard.operationStartTime = millis();
-            sdcard.state = SDCARD_STATE_RESET;
-        }
+    // A successful (or cached) init must still advance out of the failed state.
+    // Otherwise the poll loop retries the same completed error indefinitely.
+    SD_Init();
+    sdcard.failureCount++;
+    if (sdcard.failureCount >= SDCARD_MAX_CONSECUTIVE_FAILURES || !sdcard_isInserted()) {
+        sdcard.state = SDCARD_STATE_NOT_PRESENT;
+    } else {
+        sdcard.operationStartTime = millis();
+        sdcard.state = SDCARD_STATE_RESET;
     }
 }
 
@@ -117,7 +118,7 @@ static sdcardReceiveBlockStatus_e sdcard_receiveDataBlock(uint8_t *buffer, int c
         return SDCARD_RECEIVE_BLOCK_IN_PROGRESS;
     }
 
-    if (SD_GetState() != true) {
+    if (ret != SD_OK || SD_GetState() != true) {
         return SDCARD_RECEIVE_ERROR;
     }
 
@@ -217,11 +218,12 @@ static void sdcardSdio_init(const sdcardConfig_t *config, const spiPinConfig_t *
     }
 #endif
 #endif
-    if (sdioConfig()->useCache) {
-        sdcard.useCache = 1;
-    } else {
-        sdcard.useCache = 0;
-    }
+#ifdef STM32H7
+    // The legacy cache acknowledges sectors before writing them and lacks IDMA alignment.
+    sdcard.useCache = 0;
+#else
+    sdcard.useCache = sdioConfig()->useCache;
+#endif
 #ifdef USE_DMA_SPEC
 #if defined(STM32H7) // H7 uses IDMA
     SD_Initialize_LL(0);
@@ -287,6 +289,15 @@ static sdcardOperationStatus_e sdcard_endWriteBlocks(void)
         return SDCARD_OPERATION_IN_PROGRESS;
     }
 }
+static void sdcard_completeWrite(uint8_t *buffer)
+{
+    sdcard_operationCompleteCallback_c callback = sdcard.pendingOperation.callback;
+    sdcard.pendingOperation.callback = NULL;
+    if (callback) {
+        callback(SDCARD_BLOCK_OPERATION_WRITE, sdcard.pendingOperation.blockIndex, buffer, sdcard.pendingOperation.callbackData);
+    }
+}
+
 /**
  * Call periodically for the SD card to perform in-progress transfers.
  *
@@ -340,19 +351,24 @@ static bool sdcardSdio_poll(void)
                 goto doMore;
             } // else keep waiting for the CID to arrive
         break;
-        case SDCARD_STATE_SENDING_WRITE:
-            // Have we finished sending the write yet?
-            if (SD_CheckWrite() == SD_OK) {
-
-                // The SD card is now busy committing that write to the card
+        case SDCARD_STATE_SENDING_WRITE: {
+            const SD_Error_t result = SD_CheckWrite();
+            if (result == SD_OK) {
+                // Keep the caller's buffer pending while the card programs the data.
                 sdcard.state = SDCARD_STATE_WAITING_FOR_WRITE;
                 sdcard.operationStartTime = millis();
-
-                // Since we've transmitted the buffer we can go ahead and tell the caller their operation is complete
-                if (sdcard.pendingOperation.callback) {
-                    sdcard.pendingOperation.callback(SDCARD_BLOCK_OPERATION_WRITE, sdcard.pendingOperation.blockIndex, sdcard.pendingOperation.buffer, sdcard.pendingOperation.callbackData);
+                goto doMore;
+            } else if (result != SD_BUSY || millis() - sdcard.operationStartTime > SDCARD_TIMEOUT_WRITE_MSEC) {
+#ifdef STM32H7
+                if (result == SD_BUSY) {
+                    SD_AbortWrite();
                 }
+#endif
+                sdcard_reset();
+                sdcard_completeWrite(NULL);
+                goto doMore;
             }
+        }
         break;
         case SDCARD_STATE_WAITING_FOR_WRITE:
             if (SD_GetState()) {
@@ -382,13 +398,10 @@ static bool sdcardSdio_poll(void)
                     sdcard.profiler(SDCARD_BLOCK_OPERATION_WRITE, sdcard.pendingOperation.blockIndex, micros() - sdcard.pendingOperation.profileStartTime);
                 }
 #endif
-            } else if (millis() > sdcard.operationStartTime + SDCARD_TIMEOUT_WRITE_MSEC) {
-                /*
-                 * The caller has already been told that their write has completed, so they will have discarded
-                 * their buffer and have no hope of retrying the operation. But this should be very rare and it allows
-                 * them to reuse their buffer milliseconds faster than they otherwise would.
-                 */
+                sdcard_completeWrite(sdcard.pendingOperation.buffer);
+            } else if (millis() - sdcard.operationStartTime > SDCARD_TIMEOUT_WRITE_MSEC) {
                 sdcard_reset();
+                sdcard_completeWrite(NULL);
                 goto doMore;
             }
         break;
@@ -419,8 +432,13 @@ static bool sdcardSdio_poll(void)
                         break; // Timeout not reached yet so keep waiting
                     }
                     // Timeout has expired, so fall through to convert to a fatal error
+                    FALLTHROUGH;
 
                 case SDCARD_RECEIVE_ERROR:
+                    if (sdcard.pendingOperation.callback) {
+                        sdcard.pendingOperation.callback(SDCARD_BLOCK_OPERATION_READ, sdcard.pendingOperation.blockIndex, NULL, sdcard.pendingOperation.callbackData);
+                    }
+                    sdcard_reset();
                     goto doMore;
                 break;
             }
@@ -434,7 +452,7 @@ static bool sdcardSdio_poll(void)
                     sdcard.profiler(SDCARD_BLOCK_OPERATION_WRITE, sdcard.pendingOperation.blockIndex, micros() - sdcard.pendingOperation.profileStartTime);
                 }
 #endif
-            } else if (millis() > sdcard.operationStartTime + SDCARD_TIMEOUT_WRITE_MSEC) {
+            } else if (millis() - sdcard.operationStartTime > SDCARD_TIMEOUT_WRITE_MSEC) {
                 sdcard_reset();
                 goto doMore;
             }
@@ -522,18 +540,12 @@ static sdcardOperationStatus_e sdcardSdio_writeBlock(uint32_t blockIndex, uint8_
     sdcard.state = SDCARD_STATE_SENDING_WRITE;
 
     if (SD_WriteBlocks_DMA(blockIndex, (uint32_t*) buffer, 512, block_count) != SD_OK) {
-        /* Our write was rejected! This could be due to a bad address but we hope not to attempt that, so assume
-         * the card is broken and needs reset.
-         */
         sdcard_reset();
-
-        // Announce write failure:
-        if (sdcard.pendingOperation.callback) {
-            sdcard.pendingOperation.callback(SDCARD_BLOCK_OPERATION_WRITE, sdcard.pendingOperation.blockIndex, NULL, sdcard.pendingOperation.callbackData);
-        }
-            return SDCARD_OPERATION_FAILURE;
+        sdcard_completeWrite(NULL);
+        return SDCARD_OPERATION_FAILURE;
     }
 
+    sdcard.operationStartTime = millis();
     return SDCARD_OPERATION_IN_PROGRESS;
 }
 

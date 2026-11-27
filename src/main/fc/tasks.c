@@ -24,6 +24,8 @@
 
 #include "platform.h"
 
+#include "blackbox/blackbox_sd_export.h"
+
 #include "build/debug.h"
 
 #include "cli/cli.h"
@@ -137,6 +139,9 @@ static void taskMain(timeUs_t currentTimeUs)
 
 #ifdef USE_SDCARD
     afatfs_poll();
+#ifdef USE_MSP_BLACKBOX_SD_EXPORT
+    blackboxSdExportPoll(currentTimeUs);
+#endif
 #endif
 
 #ifdef USE_FLASHFS

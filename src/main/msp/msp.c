@@ -30,6 +30,7 @@
 
 #include "blackbox/blackbox.h"
 #include "blackbox/blackbox_io.h"
+#include "blackbox/blackbox_sd_export.h"
 
 #include "build/build_config.h"
 #include "build/debug.h"
@@ -67,6 +68,7 @@
 #include "drivers/serial.h"
 #include "drivers/serial_escserial.h"
 #include "drivers/system.h"
+#include "drivers/time.h"
 #include "drivers/transponder_ir.h"
 #include "drivers/usb_msc.h"
 #include "drivers/vtx_common.h"
@@ -86,6 +88,7 @@
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/motor_test.h"
 #include "flight/pid.h"
 #include "flight/pid_init.h"
 #include "flight/position.h"
@@ -95,6 +98,10 @@
 #include "io/asyncfatfs/asyncfatfs.h"
 #include "io/beeper.h"
 #include "io/flashfs.h"
+#include "io/external_pos.h"
+#ifdef USE_EKF
+#include "flight/ekf.h"
+#endif
 #include "io/gimbal.h"
 #include "io/gps.h"
 #include "io/ledstrip.h"
@@ -2854,9 +2861,17 @@ static mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, int16_t cmdMSP, 
 #endif
 
     case MSP_SET_MOTOR:
+#ifdef USE_MOTOR_TEST_TIMEOUT
+        if (ARMING_FLAG(ARMED) || dataSize < getMotorCount() * sizeof(uint16_t)) {
+            return MSP_RESULT_ERROR;
+        }
+#endif
         for (int i = 0; i < getMotorCount(); i++) {
             motor_disarmed[i] = motorConvertFromExternal(sbufReadU16(src));
         }
+#ifdef USE_MOTOR_TEST_TIMEOUT
+        motorTestRefresh(micros());
+#endif
         break;
 
     case MSP_SET_SERVO_CONFIGURATION:
@@ -4292,10 +4307,86 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
 
     if (mspCommonProcessOutCommand(cmdMSP, dst, mspPostProcessFn)) {
         ret = MSP_RESULT_ACK;
+#ifdef USE_GPS_PI
+    } else if (cmdMSP == MSP2_INDI_EXTERNAL_POSE) {
+        float sample[EXT_POSE_MSP_FLOAT_COUNT];
+        if (sbufBytesRemaining(src) != sizeof(sample)) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            sbufReadData(src, sample, sizeof(sample));
+            ret = externalPoseMspReceive(sample, micros()) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+        }
+#if defined(USE_EKF) && defined(USE_EKF_BENCH_RECOVERY)
+    } else if (cmdMSP == MSP2_INDI_BENCH_FIXTURE_RECOVERY) {
+        ret = sbufBytesRemaining(src) == 0 && ekfBenchRequestFixtureRecovery(micros()) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+#endif
+    } else if (cmdMSP == MSP2_INDI_EXTERNAL_POSE_STATUS) {
+        sbufWriteU32(dst, externalPoseMspCount);
+        sbufWriteU32(dst, externalPoseMspLastRx);
+        sbufWriteU8(dst, extPosState);
+#ifdef USE_EKF
+        sbufWriteU8(dst, ekf_initialized);
+#else
+        sbufWriteU8(dst, 0);
+#endif
+#ifdef USE_EKF
+    } else if (cmdMSP == MSP2_INDI_EKF_POSITION) {
+        if (sbufBytesRemaining(src) != 0) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            // v2: time_us (u32), version, external pose state, flags, three NED float32 vectors.
+            // Bits: 0 = EKF available, 1 = EKF used for position, 2 = controller state available.
+            const float *ekf = ekf_get_X();
+            const float position[3] = {posEstNed.V.X, posEstNed.V.Y, posEstNed.V.Z};
+            const float velocity[3] = {velEstNed.V.X, velEstNed.V.Y, velEstNed.V.Z};
+            const timeUs_t now = micros();
+#ifdef USE_EKF_BENCH_RECOVERY
+            const bool predicting = ekfBenchPredicting();
+            const uint8_t telemetryVersion = 3;
+#else
+            const bool predicting = false;
+            const uint8_t telemetryVersion = 2;
+#endif
+            const bool ekfValid = ekf_initialized && (predicting || extPosState != EXT_POS_NO_SIGNAL) &&
+                externalPoseMspCount != 0 && cmpTimeUs(now, externalPoseMspLastRx) < EXT_POS_TIMEOUT_US &&
+                isfinite(ekf[0]) && isfinite(ekf[1]) && isfinite(ekf[2]);
+            // After the first external fix, IMU dead reckoning still updates these values on timeout.
+            const bool stateAvailable = extLatestMsgTime != 0 &&
+                isfinite(position[0]) && isfinite(position[1]) && isfinite(position[2]) &&
+                isfinite(velocity[0]) && isfinite(velocity[1]) && isfinite(velocity[2]);
+            const bool ekfUsed = ekfValid && !predicting && stateAvailable && ekfConfig()->use_position_estimate;
+            const uint8_t flags = (ekfValid ? 1 : 0) | (ekfUsed ? 2 : 0) | (stateAvailable ? 4 : 0) |
+                                  (ekfValid && predicting ? 8 : 0);
+            const float empty[3] = {0};
+            sbufWriteU32(dst, now);
+            sbufWriteU8(dst, telemetryVersion);
+            sbufWriteU8(dst, extPosState);
+            sbufWriteU8(dst, flags);
+            sbufWriteData(dst, ekfValid ? ekf : empty, sizeof(empty));
+            sbufWriteData(dst, stateAvailable ? position : empty, sizeof(empty));
+            sbufWriteData(dst, stateAvailable ? velocity : empty, sizeof(empty));
+        }
+#endif
+#endif
     } else if (mspProcessOutCommand(srcDesc, cmdMSP, dst)) {
         ret = MSP_RESULT_ACK;
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
+#ifdef USE_MSP_BLACKBOX_SD_EXPORT
+    } else if (cmdMSP == MSP2_INDI_BLACKBOX_SD_EXPORT) {
+        // Keep exports off telemetry links, MSP-over-MSP and other UARTs.
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !blackboxSdExportCommand(src, dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
+#endif
+#ifdef USE_MSP_BLACKBOX_STREAM
+    } else if (cmdMSP == MSP2_INDI_BLACKBOX_STREAM) {
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !blackboxMspStreamRead(src, dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
+#endif
     } else if (cmdMSP == MSP_SET_PASSTHROUGH) {
         mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
         ret = MSP_RESULT_ACK;

@@ -29,6 +29,53 @@ VPATH := $(VPATH):$(USER_DIR):$(TEST_DIR)
 #   <test_name>_EXPAND (run for each target, call the above with target as $1)
 #   <test_name>_BLACKLIST (targets to exclude from an expanded test's run)
 
+accgyro_bmi088_unittest_SRC := \
+        $(USER_DIR)/drivers/accgyro/accgyro_spi_bmi088.c \
+        $(USER_DIR)/drivers/accgyro/gyro_sync.c
+
+accgyro_bmi088_unittest_DEFINES := \
+        USE_ACCGYRO_BMI088= \
+        USE_MULTI_GYRO= \
+        BMI088_ACC_1_CS_PIN=PA2 \
+        BMI088_ACC_2_CS_PIN=PC13 \
+        SPI_IO_CS_CFG=0 \
+        IOCFG_IPU=0
+
+sdcard_sdio_unittest_SRC := \
+        $(USER_DIR)/drivers/sdcard_sdio_baremetal.c
+
+sdcard_sdio_unittest_DEFINES := \
+        STM32H7= \
+        USE_SDCARD_SDIO= \
+        DMA_Stream_TypeDef=DMA_Channel_TypeDef \
+        SDCARD_SDIO_DMA_OPT=0
+
+motor_test_timeout_unittest_SRC := \
+        $(USER_DIR)/flight/motor_test.c
+
+motor_test_timeout_unittest_DEFINES := \
+        USE_MOTOR_TEST_TIMEOUT=
+
+ekf_unittest_SRC := \
+        $(USER_DIR)/flight/ekf.c \
+        $(USER_DIR)/flight/ekf_calc.c \
+        $(USER_DIR)/common/maths.c
+
+ekf_unittest_DEFINES := \
+        USE_EKF= USE_GPS_PI= USE_ACC= USE_GYRO= USE_EKF_BENCH_RECOVERY= \
+        DEFAULT_EKF_USE_ATTITUDE_ESTIMATE=1 \
+        DEFAULT_EKF_USE_POSITION_ESTIMATE=1
+
+ekf_config_migration_unittest_SRC := \
+        $(TEST_DIR)/ekf_config_migration/config_fixture.c \
+        $(USER_DIR)/config/config_eeprom.c \
+        $(USER_DIR)/pg/pg.c \
+        $(USER_DIR)/common/crc.c \
+        $(USER_DIR)/common/streambuf.c
+
+ekf_config_migration_unittest_INCLUDE_DIRS := $(TEST_DIR)/ekf_config_migration
+ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION=
+
 alignsensor_unittest_SRC := \
 		$(USER_DIR)/sensors/boardalignment.c \
 		$(USER_DIR)/common/sensor_alignment.c \

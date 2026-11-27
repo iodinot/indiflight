@@ -48,8 +48,8 @@ typedef struct SD_Handle_s
     volatile uint32_t RXCplt;          // SD RX Complete is equal 0 when no transfer
     volatile uint32_t TXCplt;          // SD TX Complete is equal 0 when no transfer
 
-    uint32_t RXErrors;
-    uint32_t TXErrors;
+    volatile uint32_t RXErrors;
+    volatile uint32_t TXErrors;
 } SD_Handle_t;
 
 SD_HandleTypeDef hsd1;
@@ -58,6 +58,8 @@ SD_CardInfo_t                      SD_CardInfo;
 SD_CardType_t                      SD_CardType;
 
 SD_Handle_t                        SD_Handle;
+static uint32_t readErrorsAtStart;
+static uint32_t writeErrorsAtStart;
 
 typedef struct sdioPin_s {
     ioTag_t pin;
@@ -281,7 +283,9 @@ static SD_Error_t SD_DoInit(void)
         hsd1.Init.BusWide = SDMMC_BUS_WIDE_1B; // FIXME untested
     }
     hsd1.Init.HardwareFlowControl = SDMMC_HARDWARE_FLOW_CONTROL_ENABLE;
-#if defined(STM32H730xx)
+#if defined(SDCARD_SDIO_CLOCK_DIV)
+    hsd1.Init.ClockDiv = SDCARD_SDIO_CLOCK_DIV;
+#elif defined(STM32H730xx)
     hsd1.Init.ClockDiv = 2; // 200Mhz / (2 * 2 ) = 50Mhz, used for "UltraHigh speed SD card" only, see   HAL_SD_ConfigWideBusOperation, SDMMC_HSpeed_CLK_DIV, SDMMC_NSpeed_CLK_DIV
 #else
     hsd1.Init.ClockDiv = 1; // 200Mhz / (2 * 1 ) = 100Mhz, used for "UltraHigh speed SD card" only, see   HAL_SD_ConfigWideBusOperation, SDMMC_HSpeed_CLK_DIV, SDMMC_NSpeed_CLK_DIV
@@ -543,20 +547,18 @@ SD_Error_t SD_Init(void)
 SD_Error_t SD_CheckWrite(void)
 {
     if (SD_Handle.TXCplt != 0) return SD_BUSY;
-    return SD_OK;
+    return SD_Handle.TXErrors == writeErrorsAtStart ? SD_OK : SD_ERROR;
 }
 
 SD_Error_t SD_CheckRead(void)
 {
     if (SD_Handle.RXCplt != 0) return SD_BUSY;
-    return SD_OK;
+    return SD_Handle.RXErrors == readErrorsAtStart ? SD_OK : SD_ERROR;
 }
 
 SD_Error_t SD_WriteBlocks_DMA(uint64_t WriteAddress, uint32_t *buffer, uint32_t BlockSize, uint32_t NumberOfBlocks)
 {
     SD_Error_t ErrorState = SD_OK;
-    SD_Handle.TXCplt = 1;
-
     if (BlockSize != 512) {
         return SD_ERROR; // unsupported.
     }
@@ -568,8 +570,11 @@ SD_Error_t SD_WriteBlocks_DMA(uint64_t WriteAddress, uint32_t *buffer, uint32_t 
     // Ensure the data is flushed to main memory
     SCB_CleanDCache_by_Addr(buffer, NumberOfBlocks * BlockSize);
 
+    writeErrorsAtStart = SD_Handle.TXErrors;
+    SD_Handle.TXCplt = 1;
     HAL_StatusTypeDef status;
     if ((status = HAL_SD_WriteBlocks_DMA(&hsd1, (uint8_t *)buffer, WriteAddress, NumberOfBlocks)) != HAL_OK) {
+        SD_Handle.TXCplt = 0;
         return SD_ERROR;
     }
 
@@ -596,14 +601,18 @@ SD_Error_t SD_ReadBlocks_DMA(uint64_t ReadAddress, uint32_t *buffer, uint32_t Bl
         return SD_ADDR_MISALIGNED;
     }
 
-    SD_Handle.RXCplt = 1;
-
     sdReadParameters.buffer = buffer;
     sdReadParameters.BlockSize = BlockSize;
     sdReadParameters.NumberOfBlocks = NumberOfBlocks;
 
+    // A dirty CPU cache line must not overwrite data received by IDMA.
+    // The completion callback invalidates again before the CPU uses the data.
+    SCB_CleanInvalidateDCache_by_Addr(buffer, NumberOfBlocks * BlockSize);
+    readErrorsAtStart = SD_Handle.RXErrors;
+    SD_Handle.RXCplt = 1;
     HAL_StatusTypeDef status;
     if ((status = HAL_SD_ReadBlocks_DMA(&hsd1, (uint8_t *)buffer, ReadAddress, NumberOfBlocks)) != HAL_OK) {
+        SD_Handle.RXCplt = 0;
         return SD_ERROR;
     }
 
@@ -631,14 +640,13 @@ void HAL_SD_RxCpltCallback(SD_HandleTypeDef *hsd)
 {
     UNUSED(hsd);
 
-    SD_Handle.RXCplt = 0;
-
     /*
        the SCB_InvalidateDCache_by_Addr() requires a 32-Byte aligned address,
        adjust the address and the D-Cache size to invalidate accordingly.
      */
     uint32_t alignedAddr = (uint32_t)sdReadParameters.buffer &  ~0x1F;
     SCB_InvalidateDCache_by_Addr((uint32_t*)alignedAddr, sdReadParameters.NumberOfBlocks * sdReadParameters.BlockSize + ((uint32_t)sdReadParameters.buffer - alignedAddr));
+    SD_Handle.RXCplt = 0;
 }
 
 void HAL_SD_ErrorCallback(SD_HandleTypeDef *hsd)
@@ -659,8 +667,21 @@ void HAL_SD_AbortCallback(SD_HandleTypeDef *hsd)
 {
     UNUSED(hsd);
 
+    if (SD_Handle.TXCplt) {
+        SD_Handle.TXErrors++;
+    }
+    if (SD_Handle.RXCplt) {
+        SD_Handle.RXErrors++;
+    }
     SD_Handle.TXCplt = 0;
     SD_Handle.RXCplt = 0;
+}
+
+void SD_AbortWrite(void)
+{
+    // Stop IDMA before the write failure callback releases the source buffer.
+    HAL_SD_Abort(&hsd1);
+    HAL_SD_AbortCallback(&hsd1);
 }
 
 void SDMMC1_IRQHandler(void)
