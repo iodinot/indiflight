@@ -222,6 +222,10 @@ FAST_CODE_NOINLINE bool pwmTelemetryDecode(void)
                         dshotTelemetryState.motorState[i].telemetryTypes = 1 << DSHOT_TELEMETRY_TYPE_STATE_EVENTS;
                     } else {
                         dshotTelemetryState.motorState[i].rawValue = rawValue;
+#ifdef USE_POLICY_OBSERVATION
+                        // isInput is consumed by pwmDshotSetDirectionOutput below.
+                        dshotPolicyRecordErpm(i, rawValue, currentUs);
+#endif
                     }
                 } else {
                     dshotTelemetryState.invalidPacketCount++;

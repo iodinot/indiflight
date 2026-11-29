@@ -168,6 +168,12 @@ typedef struct bbPort_s {
     uint32_t portInputCount;
     bool inputActive;
     volatile bool telemetryPending;
+#ifdef USE_POLICY_OBSERVATION
+    volatile uint32_t policyRxGeneration;
+    volatile timeUs_t policyRxAt;
+    volatile bool policyRxComplete;
+    uint32_t policyRxConsumed;
+#endif
 
     // Misc
 #ifdef DEBUG_COUNT_INTERRUPT

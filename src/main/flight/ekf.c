@@ -25,6 +25,7 @@
 
 #include "ekf.h"
 
+#include "flight/policy_observation.h"
 #include "io/external_pos.h"  		// for extPosNed
 #include "fc/runtime_config.h"		// for FLIGHT_MODE
 #include "common/maths.h"      		// for DEGREES_TO_RADIANS
@@ -70,6 +71,17 @@ PG_RESET_TEMPLATE(ekfConfig_t, ekfConfig,
 bool ekf_initialized = false;
 timeUs_t lastTimeUs = 0;
 static timeUs_t lastUpdateTimestamp = 0;
+
+#ifdef USE_POLICY_OBSERVATION
+static policyTimestamp_t policyFusionTime;
+static uint32_t policyEkfGeneration;
+
+uint32_t ekfPolicyFusionAge(timeUs_t now, uint32_t *generation)
+{
+    *generation = policyEkfGeneration;
+    return policyTimestampAge(&policyFusionTime, now);
+}
+#endif
 
 #ifdef USE_EKF_BENCH_RECOVERY
 // Disarmed and RX-loss only. Preserve the previous origin for bounded prediction.
@@ -342,6 +354,10 @@ void initEkf(timeUs_t currentTimeUs) {
 	ekf_set_R(R);
 	ekf_set_X(X0);
 	ekf_set_P_diag(P_diag0);
+#ifdef USE_POLICY_OBSERVATION
+    policyEkfGeneration++;
+    policyTimestampRecord(&policyFusionTime, currentTimeUs);
+#endif
 	ekf_initialized = true;
 	lastTimeUs = currentTimeUs;
 	// The initial pose has already been consumed. Reset this on reacquisition,
@@ -401,6 +417,9 @@ void runEkf(timeUs_t currentTimeUs) {
 
 		// old update:
 		ekf_update(ekf_Z);
+#ifdef USE_POLICY_OBSERVATION
+        policyTimestampRecord(&policyFusionTime, currentTimeUs);
+#endif
 #ifdef USE_EKF_BENCH_RECOVERY
         if (benchActive) {
             benchRememberState();

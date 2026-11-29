@@ -74,6 +74,7 @@
 #ifdef USE_LEGACY_PID_POSITION
 #include "flight/legacy_position.h"
 #include "flight/pos_ctl.h"
+#include "flight/policy_observation.h"
 #endif
 #include "flight/indi.h"
 #include "flight/indi_init.h"
@@ -1636,6 +1637,9 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
         motor[i] = motor_disarmed[i];
 
     subTaskInnerLoopApplyToActuators(currentTimeUs);
+#ifdef USE_POLICY_OBSERVATION
+    policyObservationUpdate(currentTimeUs);
+#endif
     subTaskInnerLoopTailEnd(currentTimeUs);
 
     DEBUG_SET(DEBUG_CYCLETIME, 0, getTaskDeltaTimeUs(TASK_SELF));

@@ -101,6 +101,7 @@
 #include "io/external_pos.h"
 #ifdef USE_EKF
 #include "flight/ekf.h"
+#include "flight/policy_observation.h"
 #endif
 #include "io/gimbal.h"
 #include "io/gps.h"
@@ -4416,6 +4417,14 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if (cmdMSP == MSP2_INDI_BLACKBOX_STREAM) {
         if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
             || !blackboxMspStreamRead(src, dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
+#endif
+#ifdef USE_POLICY_OBSERVATION
+    } else if (cmdMSP == MSP2_INDI_POLICY_OBSERVATION) {
+        if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
+            || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !policyObservationWrite(dst)) {
             ret = MSP_RESULT_ERROR;
         }
 #endif

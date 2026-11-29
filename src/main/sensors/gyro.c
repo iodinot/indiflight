@@ -41,6 +41,8 @@
 
 #include "drivers/bus_spi.h"
 #include "drivers/io.h"
+#include "drivers/time.h"
+#include "flight/policy_observation.h"
 
 #include "config/config.h"
 #include "fc/runtime_config.h"
@@ -372,6 +374,25 @@ static FAST_CODE_NOINLINE void checkForYawSpin(timeUs_t currentTimeUs)
 }
 #endif // USE_YAW_SPIN_RECOVERY
 
+#ifdef USE_POLICY_OBSERVATION
+static policyTimestamp_t policyGyroTime[2];
+
+uint32_t gyroPolicySampleAge(timeUs_t now)
+{
+    const uint32_t gyro1Age = policyTimestampAge(&policyGyroTime[0], now);
+#ifdef USE_MULTI_GYRO
+    const uint32_t gyro2Age = policyTimestampAge(&policyGyroTime[1], now);
+    if (gyro.gyroToUse == GYRO_CONFIG_USE_GYRO_BOTH) {
+        return MAX(gyro1Age, gyro2Age);
+    }
+    if (gyro.gyroToUse == GYRO_CONFIG_USE_GYRO_2) {
+        return gyro2Age;
+    }
+#endif
+    return gyro1Age;
+}
+#endif
+
 static FAST_CODE void gyroUpdateSensor(gyroSensor_t *gyroSensor)
 {
     if (!gyroSensor->gyroDev.readFn(&gyroSensor->gyroDev)) {
@@ -397,6 +418,10 @@ static FAST_CODE void gyroUpdateSensor(gyroSensor_t *gyroSensor)
         } else {
             alignSensorViaRotation(gyroSensor->gyroDev.gyroADC, gyroSensor->gyroDev.gyroAlign);
         }
+#ifdef USE_POLICY_OBSERVATION
+        const unsigned index = gyroSensor == &gyro.gyroSensor1 ? 0 : 1;
+        policyTimestampRecord(&policyGyroTime[index], micros());
+#endif
     } else {
         performGyroCalibration(gyroSensor, gyroConfig()->gyroMovementCalibrationThreshold);
     }

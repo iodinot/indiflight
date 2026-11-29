@@ -204,6 +204,9 @@ typedef struct gyroConfig_s {
 PG_DECLARE(gyroConfig_t, gyroConfig);
 
 void gyroUpdate(void);
+#ifdef USE_POLICY_OBSERVATION
+uint32_t gyroPolicySampleAge(timeUs_t now);
+#endif
 void gyroFiltering(timeUs_t currentTimeUs);
 float gyroGetFilteredDownsampled(int axis);
 void gyroStartCalibration(bool isFirstArmingCalibration);

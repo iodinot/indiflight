@@ -59,5 +59,8 @@ bool ekfBenchWithholdsVision(void);
 bool ekfBenchRequestFixtureRecovery(timeUs_t now);
 #endif
 void updateEkf(timeUs_t currentTimeUs);
+#ifdef USE_POLICY_OBSERVATION
+uint32_t ekfPolicyFusionAge(timeUs_t now, uint32_t *generation);
+#endif
 
 #endif // EKF_H

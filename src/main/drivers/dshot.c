@@ -27,6 +27,8 @@
 
 #include "platform.h"
 
+#include "flight/policy_observation.h"
+
 #ifdef USE_DSHOT
 
 #include "build/debug.h"
@@ -157,6 +159,33 @@ static uint32_t dshot_decode_eRPM_telemetry_value(uint16_t value)
     // Convert period to erpm * 100
     return (1000000 * 60 / 100 + value / 2) / value;
 }
+
+#ifdef USE_POLICY_OBSERVATION
+static struct {
+    policyTimestamp_t stamp;
+    uint16_t erpm;
+} policyErpm[MAX_SUPPORTED_MOTORS];
+
+void dshotPolicyRecordErpm(uint8_t motorIndex, uint16_t rawValue, timeUs_t receivedAt)
+{
+    const uint16_t type = rawValue & 0x0f00;
+    const bool extended = dshotTelemetryState.motorState[motorIndex].telemetryTypes != DSHOT_NORMAL_TELEMETRY_MASK;
+    if (extended && type && !(type & 0x0100)) {
+        return; // EDT data uses the even, nonzero type nibbles.
+    }
+    const uint32_t erpm = dshot_decode_eRPM_telemetry_value(rawValue);
+    if (erpm != DSHOT_TELEMETRY_INVALID && erpm <= UINT16_MAX) {
+        policyErpm[motorIndex].erpm = erpm;
+        policyTimestampRecord(&policyErpm[motorIndex].stamp, receivedAt);
+    }
+}
+
+uint32_t dshotPolicyErpm(uint8_t motorIndex, timeUs_t now, uint16_t *erpm)
+{
+    *erpm = policyErpm[motorIndex].erpm;
+    return policyTimestampAge(&policyErpm[motorIndex].stamp, now);
+}
+#endif
 
 static void dshot_decode_telemetry_value(uint8_t motorIndex, uint32_t *pDecoded, dshotTelemetryType_t *pType)
 {
@@ -334,6 +363,9 @@ bool isDshotTelemetryActive(void)
 void dshotCleanTelemetryData(void)
 {
     memset(&dshotTelemetryState, 0, sizeof(dshotTelemetryState));
+#ifdef USE_POLICY_OBSERVATION
+    memset(policyErpm, 0, sizeof(policyErpm));
+#endif
 }
 
 uint32_t erpmToRpm(uint16_t erpm)

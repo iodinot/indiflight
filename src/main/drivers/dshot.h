@@ -108,6 +108,10 @@ typedef struct dshotTelemetryState_s {
 } dshotTelemetryState_t;
 
 extern dshotTelemetryState_t dshotTelemetryState;
+#ifdef USE_POLICY_OBSERVATION
+void dshotPolicyRecordErpm(uint8_t motorIndex, uint16_t rawValue, timeUs_t receivedAt);
+uint32_t dshotPolicyErpm(uint8_t motorIndex, timeUs_t now, uint16_t *erpm);
+#endif
 
 #ifdef USE_DSHOT_TELEMETRY_STATS
 void updateDshotTelemetryQuality(dshotTelemetryQuality_t *qualityStats, bool packetValid, timeMs_t currentTimeMs);

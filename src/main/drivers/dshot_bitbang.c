@@ -334,6 +334,10 @@ FAST_IRQ_HANDLER void bbDMAIrqHandler(dmaChannelDescriptor_t *descriptor)
 #ifdef USE_DSHOT_TELEMETRY
     if (useDshotTelemetry) {
         if (bbPort->direction == DSHOT_BITBANG_DIRECTION_INPUT) {
+#ifdef USE_POLICY_OBSERVATION
+            bbPort->policyRxAt = micros();
+            bbPort->policyRxComplete = true;
+#endif
             bbPort->telemetryPending = false;
 #ifdef DEBUG_COUNT_INTERRUPT
             bbPort->inputIrq++;
@@ -347,6 +351,10 @@ FAST_IRQ_HANDLER void bbDMAIrqHandler(dmaChannelDescriptor_t *descriptor)
 
             // Switch to input
 
+#ifdef USE_POLICY_OBSERVATION
+            bbPort->policyRxComplete = false;
+            bbPort->policyRxGeneration++;
+#endif
             bbSwitchToInput(bbPort);
             bbPort->telemetryPending = true;
 
@@ -549,10 +557,25 @@ static bool bbDecodeTelemetry(void)
         const timeMs_t currentTimeMs = millis();
 #endif
 
-#ifdef USE_DSHOT_CACHE_MGMT
+#ifdef USE_POLICY_OBSERVATION
+        uint32_t rxGeneration[MAX_SUPPORTED_MOTOR_PORTS];
+        timeUs_t rxAt[MAX_SUPPORTED_MOTOR_PORTS];
+        bool rxFresh[MAX_SUPPORTED_MOTOR_PORTS];
+#endif
+#if defined(USE_POLICY_OBSERVATION) || defined(USE_DSHOT_CACHE_MGMT)
         for (int i = 0; i < usedMotorPorts; i++) {
             bbPort_t *bbPort = &bbPorts[i];
+#ifdef USE_POLICY_OBSERVATION
+            rxGeneration[i] = bbPort->policyRxGeneration;
+            rxAt[i] = bbPort->policyRxAt;
+            rxFresh[i] = bbPort->policyRxComplete && rxGeneration[i] != bbPort->policyRxConsumed;
+            if (rxFresh[i]) {
+                bbPort->policyRxConsumed = rxGeneration[i];
+            }
+#endif
+#ifdef USE_DSHOT_CACHE_MGMT
             SCB_InvalidateDCache_by_Addr((uint32_t *)bbPort->portInputBuffer, DSHOT_BB_PORT_IP_BUF_CACHE_ALIGN_BYTES);
+#endif
         }
 #endif
         for (int motorIndex = 0; motorIndex < MAX_SUPPORTED_MOTORS && motorIndex < motorCount; motorIndex++) {
@@ -580,6 +603,14 @@ static bool bbDecodeTelemetry(void)
                     dshotTelemetryState.motorState[motorIndex].telemetryTypes = 1 << DSHOT_TELEMETRY_TYPE_STATE_EVENTS;
                 } else {
                     dshotTelemetryState.motorState[motorIndex].rawValue = rawValue;
+#ifdef USE_POLICY_OBSERVATION
+                    const bbPort_t *port = bbMotors[motorIndex].bbPort;
+                    const unsigned i = port - bbPorts;
+                    // A new input DMA can start after updateComplete, during this decode.
+                    if (rxFresh[i] && port->policyRxComplete && rxGeneration[i] == port->policyRxGeneration) {
+                        dshotPolicyRecordErpm(motorIndex, rawValue, rxAt[i]);
+                    }
+#endif
                 }
             } else {
                 dshotTelemetryState.invalidPacketCount++;
