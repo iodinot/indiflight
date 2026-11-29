@@ -4430,6 +4430,12 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         }
 #endif
 #ifdef USE_POLICY_SHADOW
+    } else if (cmdMSP == MSP2_INDI_POLICY_COMBINED) {
+        if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
+            || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !policyObservationWrite(dst) || !policyShadowWrite(dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
     } else if (cmdMSP == MSP2_INDI_POLICY_SHADOW) {
         if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
             || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)

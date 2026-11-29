@@ -33,3 +33,4 @@
 #define MSP2_INDI_MTF01P_STATUS             0x400C
 #define MSP2_INDI_POLICY_OBSERVATION        0x400D
 #define MSP2_INDI_POLICY_SHADOW             0x400E
+#define MSP2_INDI_POLICY_COMBINED           0x400F
