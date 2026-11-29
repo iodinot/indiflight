@@ -152,6 +152,9 @@ typedef enum {
 #ifdef USE_EKF
     TASK_EKF,
 #endif
+#ifdef USE_POLICY_SHADOW
+    TASK_POLICY_SHADOW,
+#endif
 #ifdef USE_LED_STRIP
     TASK_LEDSTRIP,
 #endif

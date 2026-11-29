@@ -47,5 +47,20 @@ static inline uint32_t policyTimestampAge(policyTimestamp_t *stamp, timeUs_t now
     return stamp->seen ? (uint32_t)age : POLICY_AGE_UNKNOWN;
 }
 
+typedef struct policyObservation_s {
+    uint16_t flags;
+    uint8_t motorCount;
+    uint32_t sequence;
+    timeUs_t sampledAt;
+    uint32_t poseAge;
+    uint32_t fusionAge;
+    uint32_t gyroAge;
+    uint32_t goalGeneration;
+    uint32_t rpmAge[POLICY_OBSERVATION_MOTORS];
+    float goalNed[3];
+    float values[POLICY_OBSERVATION_WIDTH];
+} policyObservation_t;
+
+const policyObservation_t *policyObservationLatest(void);
 void policyObservationUpdate(timeUs_t loopTimeUs);
 bool policyObservationWrite(sbuf_t *out);

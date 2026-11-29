@@ -102,6 +102,7 @@
 #ifdef USE_EKF
 #include "flight/ekf.h"
 #include "flight/policy_observation.h"
+#include "flight/policy_shadow.h"
 #endif
 #include "io/gimbal.h"
 #include "io/gps.h"
@@ -4425,6 +4426,14 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
             || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
             || !policyObservationWrite(dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
+#endif
+#ifdef USE_POLICY_SHADOW
+    } else if (cmdMSP == MSP2_INDI_POLICY_SHADOW) {
+        if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
+            || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !policyShadowWrite(dst)) {
             ret = MSP_RESULT_ERROR;
         }
 #endif

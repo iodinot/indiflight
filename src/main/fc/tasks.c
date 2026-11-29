@@ -64,6 +64,7 @@
 #include "flight/trajectory_tracker.h"
 #include "flight/indi.h"
 #include "flight/ekf.h"
+#include "flight/policy_shadow.h"
 #include "flight/throw.h"
 #include "flight/nn_control.h"
 
@@ -512,6 +513,9 @@ task_attribute_t task_attributes[TASK_COUNT] = {
 #ifdef USE_EKF
     [TASK_EKF] = DEFINE_TASK("EKF", NULL, NULL, taskEkf, TASK_PERIOD_HZ(500), TASK_PRIORITY_MEDIUM),
 #endif
+#ifdef USE_POLICY_SHADOW
+    [TASK_POLICY_SHADOW] = DEFINE_TASK("POLICY", "SHADOW", policyShadowCheck, policyShadowRun, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
+#endif
 
 #ifdef USE_LED_STRIP
     [TASK_LEDSTRIP] = DEFINE_TASK("LEDSTRIP", NULL, NULL, ledStripUpdate, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
@@ -702,6 +706,9 @@ void tasksInit(void)
 
 #ifdef USE_EKF
     setTaskEnabled(TASK_EKF, true);
+#endif
+#ifdef USE_POLICY_SHADOW
+    setTaskEnabled(TASK_POLICY_SHADOW, true);
 #endif
 
 #ifdef USE_LED_STRIP

@@ -32,3 +32,4 @@
 #define MSP2_INDI_BLACKBOX_STREAM           0x400B
 #define MSP2_INDI_MTF01P_STATUS             0x400C
 #define MSP2_INDI_POLICY_OBSERVATION        0x400D
+#define MSP2_INDI_POLICY_SHADOW             0x400E

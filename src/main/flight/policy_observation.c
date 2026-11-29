@@ -15,20 +15,6 @@
 #include "pg/motor.h"
 #include "sensors/gyro.h"
 
-typedef struct policyObservation_s {
-    uint16_t flags;
-    uint8_t motorCount;
-    uint32_t sequence;
-    timeUs_t sampledAt;
-    uint32_t poseAge;
-    uint32_t fusionAge;
-    uint32_t gyroAge;
-    uint32_t goalGeneration;
-    uint32_t rpmAge[POLICY_OBSERVATION_MOTORS];
-    float goalNed[3];
-    float values[POLICY_OBSERVATION_WIDTH];
-} policyObservation_t;
-
 static policyObservation_t latest;
 static bool available;
 static bool scheduled;
@@ -156,6 +142,11 @@ static void writeFloat(sbuf_t *out, float value)
     uint32_t bits;
     memcpy(&bits, &value, sizeof(bits));
     sbufWriteU32(out, bits);
+}
+
+const policyObservation_t *policyObservationLatest(void)
+{
+    return available ? &latest : NULL;
 }
 
 bool policyObservationWrite(sbuf_t *out)
