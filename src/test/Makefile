@@ -83,6 +83,13 @@ ekf_config_migration_unittest_SRC := \
 ekf_config_migration_unittest_INCLUDE_DIRS := $(TEST_DIR)/ekf_config_migration
 ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION= USE_LEGACY_PID_POSITION=
 
+policy_observation_unittest_SRC := \
+        $(USER_DIR)/flight/policy_observation.c \
+        $(USER_DIR)/drivers/dshot.c \
+        $(USER_DIR)/common/maths.c \
+        $(USER_DIR)/common/streambuf.c
+policy_observation_unittest_DEFINES := USE_EKF= USE_GPS_PI= USE_DSHOT= USE_DSHOT_TELEMETRY= USE_POLICY_OBSERVATION=
+
 legacy_position_unittest_SRC := \
         $(USER_DIR)/flight/legacy_position.c \
         $(USER_DIR)/common/maths.c

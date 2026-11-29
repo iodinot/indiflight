@@ -335,7 +335,7 @@ FAST_IRQ_HANDLER void bbDMAIrqHandler(dmaChannelDescriptor_t *descriptor)
     if (useDshotTelemetry) {
         if (bbPort->direction == DSHOT_BITBANG_DIRECTION_INPUT) {
 #ifdef USE_POLICY_OBSERVATION
-            bbPort->policyRxAt = micros();
+            bbPort->policyRxAt = microsISR();
             bbPort->policyRxComplete = true;
 #endif
             bbPort->telemetryPending = false;
@@ -567,8 +567,8 @@ static bool bbDecodeTelemetry(void)
             bbPort_t *bbPort = &bbPorts[i];
 #ifdef USE_POLICY_OBSERVATION
             rxGeneration[i] = bbPort->policyRxGeneration;
-            rxAt[i] = bbPort->policyRxAt;
             rxFresh[i] = bbPort->policyRxComplete && rxGeneration[i] != bbPort->policyRxConsumed;
+            rxAt[i] = bbPort->policyRxAt;
             if (rxFresh[i]) {
                 bbPort->policyRxConsumed = rxGeneration[i];
             }

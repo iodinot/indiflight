@@ -168,6 +168,9 @@ static struct {
 
 void dshotPolicyRecordErpm(uint8_t motorIndex, uint16_t rawValue, timeUs_t receivedAt)
 {
+    if (rawValue > 0x0fff) {
+        return;
+    }
     const uint16_t type = rawValue & 0x0f00;
     const bool extended = dshotTelemetryState.motorState[motorIndex].telemetryTypes != DSHOT_NORMAL_TELEMETRY_MASK;
     if (extended && type && !(type & 0x0100)) {
