@@ -36,23 +36,32 @@ static uint32_t sequence, generation, lastRuntimeUs, peakRuntimeUs, outputCount,
 static timeUs_t sampledAt;
 static float command[SPARRONE0_COMMAND_SIZE];
 
-static void checkReference(void)
+static sparrone0PolicyWork_t work;
+static bool working;
+static unsigned slice;
+static uint32_t workSequence, computeUs;
+
+static void resetRecurrent(void)
 {
-    const timeUs_t start = micros();
-    float action[SPARRONE0_COMMAND_SIZE];
-    if (sparrone0PolicyStep(&model, referenceObservation[referenceStep], action)) {
+    if (recurrent) {
+        sparrone0PolicyReset(&model);
+        recurrent = false;
+        resetCount++;
+    }
+}
+
+static void finishReference(bool success)
+{
+    if (success) {
         for (unsigned i = 0; i < SPARRONE0_COMMAND_SIZE; i++) {
-            referenceCommandError = MAX(referenceCommandError, fabsf(action[i] - referenceCommand[referenceStep][i]));
+            referenceCommandError = MAX(referenceCommandError, fabsf(command[i] - referenceCommand[referenceStep][i]));
         }
         for (unsigned i = 0; i < SPARRONE0_HIDDEN_SIZE; i++) {
             referenceHiddenError = MAX(referenceHiddenError, fabsf(model.hidden[i] - referenceHidden[referenceStep][i]));
         }
-    } else {
-        referenceFailed = true;
     }
-    referenceFailed |= MAX(referenceCommandError, referenceHiddenError) > referenceTolerance;
-    const uint32_t runtime = micros() - start;
-    referencePeakUs = MAX(referencePeakUs, runtime);
+    referenceFailed |= !success || MAX(referenceCommandError, referenceHiddenError) > referenceTolerance;
+    referencePeakUs = MAX(referencePeakUs, computeUs);
     if (++referenceStep == ARRAYLEN(referenceObservation)) {
         sparrone0PolicyReset(&model);
     }
@@ -63,52 +72,82 @@ bool policyShadowCheck(timeUs_t now, timeDelta_t sinceLastRun)
     UNUSED(now);
     UNUSED(sinceLastRun);
     const policyObservation_t *obs = policyObservationLatest();
-    return !ARMING_FLAG(ARMED) && obs && (!processed || obs->sequence != sequence);
+    return !ARMING_FLAG(ARMED) && obs && (working || !processed || obs->sequence != sequence);
 }
 
 void policyShadowRun(timeUs_t now)
 {
     const policyObservation_t *obs = policyObservationLatest();
-    if (!obs || ARMING_FLAG(ARMED) || (processed && obs->sequence == sequence)) {
+    if (!obs || ARMING_FLAG(ARMED)) {
         return;
     }
-    const bool contiguous = recurrent && obs->goalGeneration == generation
-        && (uint32_t)(obs->sequence - sequence) == 1
-        && (timeUs_t)(obs->sampledAt - sampledAt) < 15000U;
-    sequence = obs->sequence;
-    sampledAt = obs->sampledAt;
-    generation = obs->goalGeneration;
-    processed = true;
-    outputValid = false;
-    inputValid = obs->motorCount == SPARRONE0_COMMAND_SIZE
-        && (obs->flags & SHADOW_REQUIRED_INPUTS) == SHADOW_REQUIRED_INPUTS
-        && cmpTimeUs(now, sampledAt) < 10000;
-
-    if (referenceStep < ARRAYLEN(referenceObservation)) {
-        checkReference();
-        return;
+    const bool reference = referenceStep < ARRAYLEN(referenceObservation);
+    if (working && workSequence != obs->sequence) {
+        // Partial gate results only occupy scratch. The last completed hidden state is intact.
+        working = false;
     }
-    if ((!inputValid || !contiguous) && recurrent) {
-        sparrone0PolicyReset(&model);
-        recurrent = false;
-        resetCount++;
-    }
-    if (!inputValid || referenceFailed) {
+    if (!working && processed && sequence == obs->sequence) {
         return;
     }
 
     const timeUs_t start = micros();
-    outputValid = sparrone0PolicyStep(&model, obs->values, command);
-    lastRuntimeUs = micros() - start;
-    peakRuntimeUs = MAX(peakRuntimeUs, lastRuntimeUs);
-    inferenceError = !outputValid;
-    if (outputValid) {
+    bool success;
+    if (!working) {
+        const bool contiguous = recurrent && obs->goalGeneration == generation
+            && (uint32_t)(obs->sequence - sequence) == 1
+            && (timeUs_t)(obs->sampledAt - sampledAt) < 15000U;
+        const bool usable = obs->motorCount == SPARRONE0_COMMAND_SIZE
+            && (obs->flags & SHADOW_REQUIRED_INPUTS) == SHADOW_REQUIRED_INPUTS
+            && cmpTimeUs(now, obs->sampledAt) < 10000;
+        if (!reference && (!usable || !contiguous)) {
+            resetRecurrent();
+            outputValid = false;
+        }
+        if (!reference && (!usable || referenceFailed)) {
+            sequence = obs->sequence;
+            sampledAt = obs->sampledAt;
+            generation = obs->goalGeneration;
+            processed = true;
+            inputValid = usable;
+            outputValid = false;
+            return;
+        }
+        slice = 0;
+        computeUs = 0;
+        workSequence = obs->sequence;
+        success = sparrone0PolicyProject(&model, reference ? referenceObservation[referenceStep] : obs->values, &work);
+        working = success;
+    } else if (slice < SPARRONE0_GATE_SLICES) {
+        success = sparrone0PolicyGateSlice(&model, &work, slice++);
+        working = success;
+    } else {
+        success = sparrone0PolicyFinish(&model, &work, command);
+        working = false;
+    }
+    computeUs += micros() - start;
+    if (working) {
+        return;
+    }
+
+    // Publish sequence, timestamp and actions together, only after completing the step.
+    sequence = obs->sequence;
+    sampledAt = obs->sampledAt;
+    generation = obs->goalGeneration;
+    processed = true;
+    if (reference) {
+        finishReference(success);
+        return;
+    }
+    inputValid = true;
+    outputValid = success;
+    inferenceError = !success;
+    lastRuntimeUs = computeUs;
+    peakRuntimeUs = MAX(peakRuntimeUs, computeUs);
+    if (success) {
         recurrent = true;
         outputCount++;
     } else {
-        sparrone0PolicyReset(&model);
-        recurrent = false;
-        resetCount++;
+        resetRecurrent();
     }
 }
 

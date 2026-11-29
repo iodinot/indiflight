@@ -33,9 +33,8 @@ void sparrone0PolicyReset(sparrone0PolicyState_t *state)
     memset(state->hidden, 0, sizeof(state->hidden));
 }
 
-bool sparrone0PolicyStep(sparrone0PolicyState_t *state,
-    const float observation[SPARRONE0_OBSERVATION_SIZE],
-    float command[SPARRONE0_COMMAND_SIZE])
+bool sparrone0PolicyProject(const sparrone0PolicyState_t *state,
+    const float observation[SPARRONE0_OBSERVATION_SIZE], sparrone0PolicyWork_t *work)
 {
     float centered[SPARRONE0_OBSERVATION_SIZE];
     for (unsigned i = 0; i < SPARRONE0_OBSERVATION_SIZE; i++) {
@@ -45,8 +44,7 @@ bool sparrone0PolicyStep(sparrone0PolicyState_t *state,
         centered[i] = observation[i] - policyCenter[i];
     }
 
-    float features[SPARRONE0_HIDDEN_SIZE];
-    float next[SPARRONE0_HIDDEN_SIZE];
+    float *features = work->features;
     for (unsigned i = 0; i < SPARRONE0_HIDDEN_SIZE; i++) {
         features[i] = leakyRelu(affineRow(centered, projectionWeight[i], SPARRONE0_OBSERVATION_SIZE,
             projectionBias[i]));
@@ -55,7 +53,20 @@ bool sparrone0PolicyStep(sparrone0PolicyState_t *state,
         }
     }
 
-    for (unsigned i = 0; i < SPARRONE0_HIDDEN_SIZE; i++) {
+    return true;
+}
+
+bool sparrone0PolicyGateSlice(const sparrone0PolicyState_t *state, sparrone0PolicyWork_t *work,
+    unsigned slice)
+{
+    if (slice >= SPARRONE0_GATE_SLICES) {
+        return false;
+    }
+    const float *features = work->features;
+    float *next = work->next;
+    const unsigned first = slice * SPARRONE0_HIDDEN_SIZE / SPARRONE0_GATE_SLICES;
+    const unsigned end = (slice + 1) * SPARRONE0_HIDDEN_SIZE / SPARRONE0_GATE_SLICES;
+    for (unsigned i = first; i < end; i++) {
         const unsigned updateIndex = SPARRONE0_HIDDEN_SIZE + i;
         const unsigned candidateIndex = 2 * SPARRONE0_HIDDEN_SIZE + i;
         const float resetLogit = affineRow(features, inputWeight[i], SPARRONE0_HIDDEN_SIZE, inputBias[i])
@@ -81,9 +92,15 @@ bool sparrone0PolicyStep(sparrone0PolicyState_t *state,
         }
     }
 
+    return true;
+}
+
+bool sparrone0PolicyFinish(sparrone0PolicyState_t *state, const sparrone0PolicyWork_t *work,
+    float command[SPARRONE0_COMMAND_SIZE])
+{
     float head[HEAD_SIZE];
     for (unsigned i = 0; i < HEAD_SIZE; i++) {
-        head[i] = leakyRelu(affineRow(next, headWeight[i], SPARRONE0_HIDDEN_SIZE, headBias[i]));
+        head[i] = leakyRelu(affineRow(work->next, headWeight[i], SPARRONE0_HIDDEN_SIZE, headBias[i]));
     }
 
     float output[SPARRONE0_COMMAND_SIZE];
@@ -95,7 +112,23 @@ bool sparrone0PolicyStep(sparrone0PolicyState_t *state,
         output[i] = 0.5f * (1.0f + tanhf(logit));
     }
 
-    memcpy(state->hidden, next, sizeof(next));
+    memcpy(state->hidden, work->next, sizeof(state->hidden));
     memcpy(command, output, sizeof(output));
     return true;
 }
+
+bool sparrone0PolicyStep(sparrone0PolicyState_t *state, const float observation[SPARRONE0_OBSERVATION_SIZE],
+    float command[SPARRONE0_COMMAND_SIZE])
+{
+    sparrone0PolicyWork_t work;
+    if (!sparrone0PolicyProject(state, observation, &work)) {
+        return false;
+    }
+    for (unsigned slice = 0; slice < SPARRONE0_GATE_SLICES; slice++) {
+        if (!sparrone0PolicyGateSlice(state, &work, slice)) {
+            return false;
+        }
+    }
+    return sparrone0PolicyFinish(state, &work, command);
+}
+
