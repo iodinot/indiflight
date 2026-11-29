@@ -160,7 +160,7 @@ static void writeFloat(sbuf_t *out, float value)
 
 bool policyObservationWrite(sbuf_t *out)
 {
-    if (!available) {
+    if (!available || sbufBytesRemaining(out) < POLICY_OBSERVATION_WIRE_SIZE) {
         return false;
     }
     sbufWriteU8(out, POLICY_OBSERVATION_VERSION);

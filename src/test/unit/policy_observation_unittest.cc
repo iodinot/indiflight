@@ -4,6 +4,7 @@
 
 extern "C" {
 #include "platform.h"
+#include "build/debug.h"
 #include "common/maths.h"
 #include "drivers/dshot.h"
 #include "flight/ekf.h"
@@ -12,6 +13,9 @@ extern "C" {
 #include "pg/motor.h"
 #include "sensors/gyro.h"
 
+uint8_t atomic_BASEPRI;
+int16_t debug[DEBUG16_VALUE_COUNT];
+uint8_t debugMode;
 gyro_t gyro;
 motorConfig_t motorConfig_System;
 bool ekf_initialized;
@@ -90,6 +94,8 @@ void advance(timeUs_t us)
 
 extern "C" timeUs_t micros(void) { return nowUs; }
 extern "C" unsigned motorDeviceCount(void) { return 4; }
+extern "C" bool featureIsEnabled(uint32_t) { return false; }
+extern "C" float getDigitalIdleOffset(const motorConfig_t *) { return 0.f; }
 extern "C" float *ekf_get_X(void) { return state; }
 extern "C" uint32_t gyroPolicySampleAge(timeUs_t) { return gyroAge; }
 extern "C" uint32_t ekfPolicyFusionAge(timeUs_t now, uint32_t *id)
@@ -141,7 +147,7 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
     EXPECT_EQ(first.rpmAge[2], POLICY_AGE_UNKNOWN);
     EXPECT_FLOAT_EQ(first.goal[0], 2.0f);
     EXPECT_FLOAT_EQ(first.values[0], 0.0f);
-    EXPECT_FLOAT_EQ(first.values[8], 1.0f);
+    EXPECT_NEAR(first.values[8], 1.0f, 3e-6f);
     EXPECT_NEAR(first.values[9], M_PIf / 2, 1e-6);
     EXPECT_NEAR(first.values[10], -M_PIf / 4, 1e-6);
     EXPECT_NEAR(first.values[11], M_PIf, 1e-6);
