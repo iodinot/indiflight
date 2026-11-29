@@ -88,6 +88,8 @@ volatile uint32_t UserTxBufPtrIn = 0;/* Increment this pointer or roll it back t
 volatile uint32_t UserTxBufPtrOut = 0; /* Increment this pointer or roll it back to
                                  start address when data are sent over USB */
 
+static uint32_t lastBuffsize;
+
 uint32_t rxAvailable = 0;
 uint8_t* rxBuffPtr = NULL;
 
@@ -145,17 +147,21 @@ static int8_t CDC_Itf_Init(void)
   /*##-3- Configure the TIM Base generation  #################################*/
   TIM_Config();
 
-  /*##-4- Start the TIM Base generation in interrupt mode ####################*/
-  /* Start Channel1 */
-  if (HAL_TIM_Base_Start_IT(&TimHandle) != HAL_OK)
-  {
-    /* Starting Error */
-    Error_Handler();
-  }
+  // Discard pending transfers from the previous USB configuration.
+  UserTxBufPtrIn = 0;
+  UserTxBufPtrOut = 0;
+  lastBuffsize = 0;
+  rxAvailable = 0;
+  rxBuffPtr = NULL;
 
   /*##-5- Set Application Buffers ############################################*/
   USBD_CDC_SetTxBuffer(&USBD_Device, (uint8_t *)UserTxBuffer, 0);
   USBD_CDC_SetRxBuffer(&USBD_Device, (uint8_t *)UserRxBuffer);
+
+  if (HAL_TIM_Base_Start_IT(&TimHandle) != HAL_OK)
+  {
+    Error_Handler();
+  }
 
   ctrlLineStateCb = NULL;
   baudRateCb = NULL;
@@ -171,7 +177,11 @@ static int8_t CDC_Itf_Init(void)
   */
 static int8_t CDC_Itf_DeInit(void)
 {
-
+  // The USB middleware clears pCDC_ClassData after this callback.
+  HAL_TIM_Base_Stop_IT(&TimHandle);
+  __HAL_TIM_CLEAR_FLAG(&TimHandle, TIM_FLAG_UPDATE);
+  rxAvailable = 0;
+  rxBuffPtr = NULL;
   return (USBD_OK);
 }
 
@@ -260,15 +270,16 @@ static int8_t CDC_Itf_Control (uint8_t cmd, uint8_t* pbuf, uint16_t length)
   */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance != TIMusb) {
+    if (htim->Instance != TIMusb || USBD_Device.dev_state != USBD_STATE_CONFIGURED) {
+        return;
+    }
+
+    USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)USBD_Device.pCDC_ClassData;
+    if (!hcdc) {
         return;
     }
 
     uint32_t buffsize;
-    static uint32_t lastBuffsize = 0;
-
-    USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef*)USBD_Device.pCDC_ClassData;
-
     if (hcdc->TxState == 0) {
         // endpoint has finished transmitting previous block
         if (lastBuffsize) {
