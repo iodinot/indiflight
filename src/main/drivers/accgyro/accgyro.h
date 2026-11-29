@@ -59,7 +59,8 @@ typedef enum {
     GYRO_BMI160,
     GYRO_BMI270,
     GYRO_LSM6DSO,
-    GYRO_FAKE
+    GYRO_FAKE,
+    GYRO_BMI088
 } gyroHardware_e;
 
 typedef enum {
@@ -81,6 +82,7 @@ typedef enum {
     GYRO_RATE_8_kHz,
     GYRO_RATE_9_kHz,
     GYRO_RATE_32_kHz,
+    GYRO_RATE_2000_Hz,
 } gyroRateKHz_e;
 
 typedef enum {

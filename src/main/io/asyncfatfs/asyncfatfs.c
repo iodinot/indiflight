@@ -60,7 +60,10 @@
     #define ONLY_EXPOSE_FOR_TESTING static
 #endif
 
+#ifndef AFATFS_NUM_CACHE_SECTORS
 #define AFATFS_NUM_CACHE_SECTORS 40
+#endif
+STATIC_ASSERT(AFATFS_NUM_CACHE_SECTORS > 0 && AFATFS_NUM_CACHE_SECTORS <= INT8_MAX + 1, afatfs_cache_index_range);
 
 // FAT filesystems are allowed to differ from these parameters, but we choose not to support those weird filesystems:
 #define AFATFS_SECTOR_SIZE  512
@@ -2571,9 +2574,9 @@ bool afatfs_ftruncate(afatfsFilePtr_t file, afatfsFileCallback_t callback)
 /**
  * Load details from the given FAT directory entry into the file.
  */
-static void afatfs_fileLoadDirectoryEntry(afatfsFile_t *file, fatDirectoryEntry_t *entry)
+static void afatfs_fileLoadDirectoryEntry(afatfsFile_t *file, const fatDirectoryEntry_t *entry)
 {
-    file->firstCluster = (uint32_t) (entry->firstClusterHigh << 16) | entry->firstClusterLow;
+    file->firstCluster = ((uint32_t)entry->firstClusterHigh << 16) | entry->firstClusterLow;
     file->logicalSize = entry->fileSize;
     file->physicalSize = roundUpTo(entry->fileSize, afatfs_clusterSize());
     file->attrib = entry->attrib;
@@ -2762,6 +2765,42 @@ static void afatfs_initFileHandle(afatfsFilePtr_t file)
     file->writeLockedCacheIndex = -1;
     file->readRetainCacheIndex = -1;
 }
+
+#ifdef USE_MSP_BLACKBOX_SD_EXPORT
+afatfsFilePtr_t afatfs_openRootForRead(void)
+{
+    afatfsFilePtr_t file = afatfs_allocateFileHandle();
+    if (file) {
+        afatfs_initFileHandle(file);
+        file->type = afatfs.filesystemType == FAT_FILESYSTEM_TYPE_FAT16
+            ? AFATFS_FILE_TYPE_FAT16_ROOT_DIRECTORY : AFATFS_FILE_TYPE_DIRECTORY;
+        file->mode = AFATFS_FILE_MODE_READ;
+        file->attrib = FAT_FILE_ATTRIBUTE_DIRECTORY;
+        file->cursorCluster = file->firstCluster = afatfs.rootDirectoryCluster;
+    }
+    return file;
+}
+
+// Only accepts captured directory entries from this filesystem, never client-provided metadata.
+afatfsFilePtr_t afatfs_openEntryForRead(const fatDirectoryEntry_t *entry)
+{
+    const uint32_t cluster = ((uint32_t)entry->firstClusterHigh << 16) | entry->firstClusterLow;
+    if (cluster < FAT_SMALLEST_LEGAL_CLUSTER_NUMBER || cluster - FAT_SMALLEST_LEGAL_CLUSTER_NUMBER >= afatfs.numClusters
+        || (entry->attrib & FAT_FILE_ATTRIBUTE_VOLUME_ID)
+        || (uint64_t)entry->fileSize > (uint64_t)afatfs.numClusters * afatfs_clusterSize()) {
+        return NULL;
+    }
+    afatfsFilePtr_t file = afatfs_allocateFileHandle();
+    if (file) {
+        afatfs_initFileHandle(file);
+        file->type = (entry->attrib & FAT_FILE_ATTRIBUTE_DIRECTORY) ? AFATFS_FILE_TYPE_DIRECTORY : AFATFS_FILE_TYPE_NORMAL;
+        file->mode = AFATFS_FILE_MODE_READ;
+        afatfs_fileLoadDirectoryEntry(file, entry);
+        file->cursorCluster = file->firstCluster;
+    }
+    return file;
+}
+#endif
 
 static void afatfs_funlinkContinue(afatfsFilePtr_t file)
 {

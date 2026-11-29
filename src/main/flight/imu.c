@@ -40,6 +40,9 @@
 
 #include "fc/runtime_config.h"
 
+#ifdef USE_EKF_BENCH_RECOVERY
+#include "flight/ekf.h"
+#endif
 #include "flight/gps_rescue.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
@@ -337,6 +340,9 @@ static void imuUpdateDeadReckoning(float dt, float ax, float ay, float az, float
     }
 
     bool posValid = (extPosState >= EXT_POS_STILL_VALID);
+#ifdef USE_EKF_BENCH_RECOVERY
+    posValid = posValid && !ekfBenchWithholdsVision();
+#endif
     if (posValid && posHasBeenInvalid) {
         // regained position after longer period on DR: reset position and velocity
         velEstNed = extPosNed.vel;
@@ -580,6 +586,9 @@ static void imuCalculateEstimatedAttitude(timeUs_t currentTimeUs)
     useAcc = imuIsAccelerometerHealthy(acc.accADCf); // all smoothed accADCf values are within 20% of 1G
 #ifdef USE_GPS_PI
     bool useExtPosYaw = (extPosState >= EXT_POS_STILL_VALID);
+#ifdef USE_EKF_BENCH_RECOVERY
+    useExtPosYaw = useExtPosYaw && !ekfBenchWithholdsVision();
+#endif
 #else
     bool useExtPosYaw = false;
 #endif

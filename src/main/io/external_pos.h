@@ -90,6 +90,11 @@ extern ext_pos_state_t posSetpointState;
 
 #define POS_SETPOINT_OUTDATED_US 1000000
 
+// MSP layout: position NED (m), velocity NED (m/s), quaternion NED<-FRD (wxyz).
+#define EXT_POSE_MSP_FLOAT_COUNT 10
+bool externalPoseMspReceive(const float sample[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt);
+extern uint32_t externalPoseMspCount;
+extern timeUs_t externalPoseMspLastRx;
 void checkNewPos(void);
 void getExternalPos(timeUs_t current);
 #ifdef USE_VIO_POSE

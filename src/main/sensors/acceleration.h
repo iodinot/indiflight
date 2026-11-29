@@ -48,7 +48,8 @@ typedef enum {
     ACC_BMI160,
     ACC_BMI270,
     ACC_LSM6DSO,
-    ACC_FAKE
+    ACC_FAKE,
+    ACC_BMI088
 } accelerationSensor_e;
 
 typedef struct acc_s {

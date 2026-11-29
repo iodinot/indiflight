@@ -19,6 +19,8 @@ typedef struct {
     float throttleBlend;
 } legacyPositionSetpoint_t;
 
+float legacyPositionProtectVerticalThrust(const fp_quaternion_t *attitude,
+    float bodySpecificForce, float nedVerticalSpecificForce);
 bool legacyPositionUpdate(const fp_quaternion_t *target, const fp_quaternion_t *current,
     const fp_vector_t *rateFeedforward, bool trackYaw, float thrustSpecificForce,
     float levelGain, float yawGain, const uint16_t rateLimit[3], uint16_t hoverThrottle,

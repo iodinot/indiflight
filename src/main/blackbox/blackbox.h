@@ -31,6 +31,7 @@ typedef enum BlackboxDevice {
     BLACKBOX_DEVICE_SDCARD = 2,
     BLACKBOX_DEVICE_SERIAL = 3,
     BLACKBOX_DEVICE_SITL = 4,
+    BLACKBOX_DEVICE_MSP = 5,
 } BlackboxDevice_e;
 
 typedef enum BlackboxMode {
@@ -82,6 +83,9 @@ uint8_t blackboxCalculateSampleRate(uint16_t pRatio);
 void blackboxValidateConfig(void);
 void blackboxFinish(void);
 bool blackboxMayEditConfig(void);
+#ifdef USE_MSP_BLACKBOX_STREAM
+bool blackboxMspBenchStart(void);
+#endif
 #ifdef UNIT_TEST
 STATIC_UNIT_TESTED void blackboxLogIteration(timeUs_t currentTimeUs);
 STATIC_UNIT_TESTED bool blackboxShouldLogPFrame(void);

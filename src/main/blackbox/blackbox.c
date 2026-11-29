@@ -1559,6 +1559,9 @@ void blackboxValidateConfig(void)
     case BLACKBOX_DEVICE_SITL:
 #endif
     case BLACKBOX_DEVICE_SERIAL:
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+#endif
         // Device supported, leave the setting alone
         break;
 
@@ -1665,6 +1668,24 @@ static void stopInTestMode(void)
         startedLoggingInTestMode = false;
     }
 }
+
+#ifdef USE_MSP_BLACKBOX_STREAM
+static timeMs_t blackboxMspBenchStarted;
+static bool blackboxMspBenchRunning;
+
+bool blackboxMspBenchStart(void)
+{
+    if (ARMING_FLAG(ARMED) || areMotorsRunning() || blackboxState != BLACKBOX_STATE_STOPPED
+        || blackboxConfig()->device != BLACKBOX_DEVICE_MSP
+        || blackboxConfig()->mode != BLACKBOX_MODE_NORMAL) {
+        return false;
+    }
+    startInTestMode();
+    blackboxMspBenchRunning = startedLoggingInTestMode;
+    blackboxMspBenchStarted = millis();
+    return blackboxMspBenchRunning;
+}
+#endif
 /**
  * We are going to monitor the MSP_SET_MOTOR target variables motor_disarmed[] for values other than minthrottle
  * on reading a value (i.e. the user is testing the motors), then we enable test mode logging;
@@ -2112,6 +2133,9 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE("maxthrottle", "%d",                     motorConfig()->maxthrottle);
         BLACKBOX_PRINT_HEADER_LINE("gyro_scale","0x%x",                     castFloatBytesToInt(1.0f));
         BLACKBOX_PRINT_HEADER_LINE("motorOutput", "%d,%d",                  motorOutputLowInt, motorOutputHighInt);
+        BLACKBOX_PRINT_HEADER_LINE("mixer_type", "%u",                      mixerConfig()->mixer_type);
+        BLACKBOX_PRINT_HEADER_LINE("ez_landing_limit", "%u",                mixerConfig()->ez_landing_limit);
+        BLACKBOX_PRINT_HEADER_LINE("ez_landing_threshold", "%u",            mixerConfig()->ez_landing_threshold);
 #if defined(USE_ACC)
         BLACKBOX_PRINT_HEADER_LINE("acc_1G", "%u",                          acc.dev.acc_1G);
 #endif
@@ -2482,6 +2506,7 @@ static bool blackboxWriteSysinfo(void)
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_POSITION_YAW_P, "%d",  posProfile->yaw_p);
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_POSITION_WEATHERVANE_P, "%d",  posProfile->weathervane_p);
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_POSITION_WEATHERVANE_MIN_V, "%d",  posProfile->weathervane_min_v);
+        BLACKBOX_PRINT_HEADER_LINE("position_vertical_integral_limit", "%d", posProfile->vert_max_iterm);
         BLACKBOX_PRINT_HEADER_LINE(PARAM_NAME_POSITION_THRUST_ATTENUATION, "%d",  posProfile->use_spf_attenuation);
 #endif
 #ifdef USE_EKF
@@ -2726,6 +2751,13 @@ STATIC_UNIT_TESTED void blackboxLogIteration(timeUs_t currentTimeUs)
 #include "flight/throw.h"
 void blackboxUpdate(timeUs_t currentTimeUs)
 {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    if (blackboxMspBenchRunning && (ARMING_FLAG(ARMED) || areMotorsRunning()
+        || millis() - blackboxMspBenchStarted >= 3500)) {
+        stopInTestMode();
+        blackboxMspBenchRunning = false;
+    }
+#endif
     static BlackboxState cacheFlushNextState;
 
     switch (blackboxState) {

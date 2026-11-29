@@ -65,6 +65,7 @@ typedef enum mixerType
     MIXER_LEGACY = 0,
     MIXER_LINEAR = 1,
     MIXER_DYNAMIC = 2,
+    MIXER_EZLANDING = 3,
 } mixerType_e;
 
 // Custom mixer data per motor
@@ -90,6 +91,9 @@ typedef struct mixerConfig_s {
     uint8_t crashflip_motor_percent;
     uint8_t crashflip_expo;
     uint8_t mixer_type;
+    // Appended to keep existing PG_MIXER_CONFIG records compatible.
+    uint8_t ez_landing_limit;
+    uint8_t ez_landing_threshold;
 } mixerConfig_t;
 
 PG_DECLARE(mixerConfig_t, mixerConfig);

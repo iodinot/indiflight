@@ -111,6 +111,7 @@ bool cliMode = false;
 #include "flight/failsafe.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/motor_test.h"
 #include "flight/pid.h"
 #include "flight/indi.h"
 #include "flight/indi_init.h"
@@ -2438,6 +2439,17 @@ static void cliWriteBytes(const uint8_t *buffer, int count)
     }
 }
 
+#if defined(STM32H7) && defined(USE_SDCARD_SDIO)
+static void cliSdMmcInfo(void)
+{
+    extern SD_HandleTypeDef hsd1;
+    cliPrintLinef("SDMMC error=0x%X, state=%u, kernel=%u, CLKCR=0x%X",
+        (unsigned)hsd1.ErrorCode, (unsigned)hsd1.State,
+        (unsigned)HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SDMMC),
+        hsd1.Instance ? (unsigned)hsd1.Instance->CLKCR : 0);
+}
+#endif
+
 static void cliSdInfo(const char *cmdName, char *cmdline)
 {
     UNUSED(cmdName);
@@ -2458,6 +2470,9 @@ static void cliSdInfo(const char *cmdName, char *cmdline)
 
     if (!sdcard_isFunctional() || !sdcard_isInitialized()) {
         cliPrintLine("Startup failed");
+#if defined(STM32H7) && defined(USE_SDCARD_SDIO)
+        cliSdMmcInfo();
+#endif
         return;
     }
 
@@ -2502,7 +2517,80 @@ static void cliSdInfo(const char *cmdName, char *cmdline)
         break;
     }
     cliPrintLinefeed();
+#if defined(STM32H7) && defined(USE_SDCARD_SDIO)
+    cliSdMmcInfo();
+#endif
 }
+
+#if defined(STM32H7) && defined(USE_SDCARD_SDIO)
+static DMA_DATA_ZERO_INIT uint8_t sdReadDiagBuffer[512] __attribute__((aligned(32)));
+static bool sdReadDiagDone;
+static bool sdReadDiagOk;
+
+static void sdReadDiagComplete(sdcardBlockOperation_e operation, uint32_t blockIndex, uint8_t *buffer, uint32_t callbackData)
+{
+    UNUSED(operation);
+    UNUSED(blockIndex);
+    UNUSED(callbackData);
+    sdReadDiagOk = buffer == sdReadDiagBuffer;
+    sdReadDiagDone = true;
+}
+
+static void cliSdReadDiag(const char *cmdName, char *cmdline)
+{
+    UNUSED(cmdName);
+    extern SD_HandleTypeDef hsd1;
+    const bool polling = strcmp(cmdline, "poll") == 0;
+    if (*cmdline && !polling) {
+        cliPrintLine("Usage: sd_read_diag [poll]");
+        return;
+    }
+
+    // In fatal state AFATFS cannot issue file operations while this probe owns the driver.
+    if (ARMING_FLAG(ARMED) || sdcardConfig()->mode != SDCARD_MODE_SDIO
+        || !sdcard_isInitialized() || !sdcard_isFunctional()
+        || afatfs_getFilesystemState() != AFATFS_FILESYSTEM_STATE_FATAL) {
+        cliPrintLine("SD probe requires disarmed, initialized SDIO with fatal filesystem");
+        return;
+    }
+
+    for (unsigned attempt = 0; attempt < 8; attempt++) {
+        if (polling) {
+            const HAL_StatusTypeDef status = HAL_SD_ReadBlocks(&hsd1, sdReadDiagBuffer, 0, 1, 100);
+            if (status != HAL_OK) {
+                cliPrintf("LBA 0 polling attempt %u: HAL=%u error=%08x\r\n", attempt + 1,
+                    (unsigned)status, (unsigned)hsd1.ErrorCode);
+                return;
+            }
+        } else {
+            sdReadDiagDone = false;
+            sdReadDiagOk = false;
+            if (!sdcard_readBlock(0, sdReadDiagBuffer, sdReadDiagComplete, 0)) {
+                cliPrintf("LBA 0 attempt %u: request rejected\r\n", attempt + 1);
+                return;
+            }
+            const timeMs_t started = millis();
+            do {
+                sdcard_poll();
+            } while (!sdReadDiagDone && (timeMs_t)(millis() - started) < 200);
+
+            if (!sdReadDiagDone || !sdReadDiagOk) {
+                cliPrintf("LBA 0 attempt %u: %s\r\n", attempt + 1,
+                    sdReadDiagDone ? "transfer failed" : "timeout");
+                return;
+            }
+        }
+
+        uint32_t hash = 2166136261U;
+        for (unsigned byte = 0; byte < sizeof(sdReadDiagBuffer); byte++) {
+            hash = (hash ^ sdReadDiagBuffer[byte]) * 16777619U;
+        }
+        cliPrintf("LBA 0 %s attempt %u: fnv1a=%08x signature=%02x%02x\r\n",
+            polling ? "polling" : "DMA", attempt + 1, (unsigned)hash,
+            (unsigned)sdReadDiagBuffer[510], (unsigned)sdReadDiagBuffer[511]);
+    }
+}
+#endif
 
 #endif
 
@@ -3689,6 +3777,23 @@ static void cliGpsPassthrough(const char *cmdName, char *cmdline)
 #if defined(USE_GYRO_REGISTER_DUMP) && !defined(SIMULATOR_BUILD)
 static void cliPrintGyroRegisters(uint8_t whichSensor)
 {
+#ifdef USE_ACCGYRO_BMI088
+    const gyroDev_t *gyroDev = &gyro.gyroSensor1.gyroDev;
+#ifdef USE_MULTI_GYRO
+    if (whichSensor == GYRO_CONFIG_USE_GYRO_2) {
+        gyroDev = &gyro.gyroSensor2.gyroDev;
+    }
+#endif
+    if (gyroDev->mpuDetectionResult.sensor == BMI_088_SPI) {
+        // BMI088 gyro registers, Bosch BST-BMI088-DS001 section 5.5.
+        cliPrintLinef("# CHIP_ID     0x%X", gyroReadRegister(whichSensor, 0x00));
+        cliPrintLinef("# RANGE       0x%X", gyroReadRegister(whichSensor, 0x0f));
+        cliPrintLinef("# BANDWIDTH   0x%X", gyroReadRegister(whichSensor, 0x10));
+        cliPrintLinef("# POWER       0x%X", gyroReadRegister(whichSensor, 0x11));
+        cliPrintLinef("# HIGH_BW     0x%X", gyroReadRegister(whichSensor, 0x13));
+        return;
+    }
+#endif
     cliPrintLinef("# WHO_AM_I    0x%X", gyroReadRegister(whichSensor, MPU_RA_WHO_AM_I));
     cliPrintLinef("# CONFIG      0x%X", gyroReadRegister(whichSensor, MPU_RA_CONFIG));
     cliPrintLinef("# GYRO_CONFIG 0x%X", gyroReadRegister(whichSensor, MPU_RA_GYRO_CONFIG));
@@ -4131,6 +4236,9 @@ static void cliMotor(const char *cmdName, char *cmdline)
 
                 cliPrintLinef("all motors: %d", motorOutputValue);
             }
+#ifdef USE_MOTOR_TEST_TIMEOUT
+            motorTestRefresh(micros());
+#endif
         }
     } else {
         cliShowInvalidArgumentCountError(cmdName);
@@ -5019,6 +5127,13 @@ if (buildKey) {
     cliPrintLinefeed();
 
     // Run status
+
+#ifdef USE_RESET_STATUS_DIAGNOSTICS
+    cliPrintLinef("Reset status: 0x%X", (unsigned)cachedRccCsrValue);
+#endif
+#ifdef USE_MOTOR_TEST_TIMEOUT
+    cliPrintLinef("Motor test timeout: %u ms", MOTOR_TEST_TIMEOUT_US / 1000);
+#endif
 
     const int gyroRate = getTaskDeltaTimeUs(TASK_GYRO) == 0 ? 0 : (int)(1000000.0f / ((float)getTaskDeltaTimeUs(TASK_GYRO)));
     int rxRate = getCurrentRxRefreshRate();
@@ -6813,6 +6928,9 @@ const clicmd_t cmdTable[] = {
     CLI_COMMAND_DEF("save", "save and reboot", NULL, cliSave),
 #ifdef USE_SDCARD
     CLI_COMMAND_DEF("sd_info", "sdcard info", NULL, cliSdInfo),
+#if defined(STM32H7) && defined(USE_SDCARD_SDIO)
+    CLI_COMMAND_DEF("sd_read_diag", "repeat raw SDIO sector zero reads", "[poll]", cliSdReadDiag),
+#endif
 #endif
     CLI_COMMAND_DEF("serial", "configure serial ports", NULL, cliSerial),
 #if defined(USE_SERIAL_PASSTHROUGH)

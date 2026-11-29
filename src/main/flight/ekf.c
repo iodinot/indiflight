@@ -31,7 +31,6 @@
 #include "sensors/gyro.h"			// for gyro
 #include "sensors/acceleration.h"   // for acc
 #include "imu.h"                    // for fallback if no GPS
-#include "pi-messages.h"            // for keeping track of message times
 
 #include "pg/pg_ids.h"              // for config
 
@@ -49,10 +48,17 @@
 #error "USE_EKF requires USE_GPS_PI"
 #endif
 
+#ifndef DEFAULT_EKF_USE_ATTITUDE_ESTIMATE
+#define DEFAULT_EKF_USE_ATTITUDE_ESTIMATE 0
+#endif
+#ifndef DEFAULT_EKF_USE_POSITION_ESTIMATE
+#define DEFAULT_EKF_USE_POSITION_ESTIMATE 0
+#endif
+
 PG_REGISTER_WITH_RESET_TEMPLATE(ekfConfig_t, ekfConfig, PG_EKF_CONFIG, 0);
 PG_RESET_TEMPLATE(ekfConfig_t, ekfConfig, 
-    .use_attitude_estimate = 0,
-    .use_position_estimate = 0,
+    .use_attitude_estimate = DEFAULT_EKF_USE_ATTITUDE_ESTIMATE,
+    .use_position_estimate = DEFAULT_EKF_USE_POSITION_ESTIMATE,
     .use_angle_measurements = { 1, 1, 1 },
     .proc_noise_acc = { 5000, 5000, 5000 },
     .proc_noise_gyro = { 1000, 1000, 1000 },
@@ -63,6 +69,165 @@ PG_RESET_TEMPLATE(ekfConfig_t, ekfConfig,
 
 bool ekf_initialized = false;
 timeUs_t lastTimeUs = 0;
+static timeUs_t lastUpdateTimestamp = 0;
+
+#ifdef USE_EKF_BENCH_RECOVERY
+// Disarmed and RX-loss only. Preserve the previous origin for bounded prediction.
+#define EKF_BENCH_FRESH_US 120000
+#define EKF_BENCH_HOLD_US 1000000
+#define EKF_BENCH_MAX_TICK_US 50000
+#define EKF_BENCH_GOOD_FRAMES 5
+#define EKF_BENCH_MAX_RESIDUAL_M 0.20f
+#define EKF_BENCH_MAX_ANGLE_RAD 0.20f
+#define EKF_BENCH_MAX_POS_VARIANCE 0.0625f
+static bool benchActive, benchCoasting, benchLocked;
+static unsigned benchGoodFrames;
+static timeUs_t benchLastGood, benchLastFused;
+static float benchFusedPosition[3], benchFusedAttitude[3];
+static timeUs_t benchFixtureStart;
+static bool benchFixturePending;
+
+static bool benchAllowedNow(void)
+{
+    return !ARMING_FLAG(ARMED) && (getArmingDisableFlags() & ARMING_DISABLED_RX_FAILSAFE);
+}
+
+static bool benchFixtureImuStill(void)
+{
+    const float gyroSquared = sq(gyro.gyroADCf[0]) + sq(gyro.gyroADCf[1]) + sq(gyro.gyroADCf[2]);
+    const float gSquared = sq((float)acc.dev.acc_1G);
+    const float accelSquared = sq(acc.accADCf[0]) + sq(acc.accADCf[1]) + sq(acc.accADCf[2]);
+    return gyroSquared <= sq(5.f) && gSquared > 0.f &&
+           accelSquared > .9f*gSquared && accelSquared < 1.1f*gSquared;
+}
+
+bool ekfBenchRequestFixtureRecovery(timeUs_t now)
+{
+    if (!benchActive || !benchAllowedNow() || !benchLocked || benchFixturePending ||
+            cmpTimeUs(now, benchLastFused) > 6000000 || !benchFixtureImuStill()) {
+        return false;
+    }
+    benchFixturePending = true;
+    benchFixtureStart = now;
+    benchGoodFrames = 0;
+    lastUpdateTimestamp = extLatestMsgTime;
+    return true;
+}
+
+static void benchRememberState(void)
+{
+    const float *x = ekf_get_X();
+    for (unsigned i = 0; i < 3; i++) {
+        benchFusedPosition[i] = x[i];
+        benchFusedAttitude[i] = x[i+6];
+    }
+}
+
+static bool benchAcceptFixturePose(timeUs_t now)
+{
+    if (!benchFixturePending) {
+        return false;
+    }
+    if (cmpTimeUs(now, benchFixtureStart) > 600000 || !benchFixtureImuStill()) {
+        benchFixturePending = false;
+        return false;
+    }
+    if (extPosState != EXT_POS_NEW_MESSAGE || cmpTimeUs(extLatestMsgTime,lastUpdateTimestamp) <= 0) {
+        return false;
+    }
+    lastUpdateTimestamp = extLatestMsgTime;
+    float residual2 = 0.f, speed2 = 0.f;
+    bool anglesOk = true;
+    for (unsigned i = 0; i < 3; i++) {
+        residual2 += sq(extPosNed.pos.A[i] - benchFusedPosition[i]);
+        speed2 += sq(extPosNed.vel.A[i]);
+        if (ekfConfig()->use_angle_measurements[i]) {
+            const float d = remainderf(extPosNed.att.raw[i] - benchFusedAttitude[i], 2*M_PIf);
+            anglesOk = anglesOk && fabsf(d) <= .15f;
+        }
+    }
+    if (!(anglesOk && residual2 <= sq(.075f) && speed2 <= sq(.12f))) {
+        benchFixturePending = false;
+        return false;
+    }
+    if (cmpTimeUs(now,benchLastGood) > EKF_BENCH_FRESH_US) {
+        benchGoodFrames = 0;
+    }
+    benchLastGood = now;
+    return ++benchGoodFrames >= EKF_BENCH_GOOD_FRAMES;
+}
+
+bool ekfBenchPredicting(void)
+{
+    return benchActive && ekf_initialized && benchCoasting;
+}
+
+bool ekfBenchWithholdsVision(void)
+{
+    return benchActive && (benchCoasting || benchLocked);
+}
+
+static void benchLock(void)
+{
+    ekf_initialized = false;
+    benchLocked = true;
+    benchFixturePending = false;
+    benchCoasting = false;
+    benchGoodFrames = 0;
+}
+
+static bool benchPositionBounded(void)
+{
+    const float *x = ekf_get_X();
+    for (unsigned i = 0; i < N_STATES; i++) {
+        if (!isfinite(x[i])) {
+            return false;
+        }
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        const float variance = ekf_P_index(i, i);
+        if (!(variance >= 0.0f && variance <= EKF_BENCH_MAX_POS_VARIANCE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool benchAcceptMeasurement(timeUs_t now)
+{
+    // Gate the innovation, not velocity: ordinary high-speed motion is not a fault.
+    const float *x = ekf_get_X();
+    float residual2 = 0.0f;
+    for (unsigned i = 0; i < 3; i++) {
+        residual2 += sq(extPosNed.pos.A[i] - x[i]);
+    }
+    bool compatible = residual2 <= sq(EKF_BENCH_MAX_RESIDUAL_M);
+    for (unsigned i = 0; i < 3; i++) {
+        if (ekfConfig()->use_angle_measurements[i]) {
+            const float delta = remainderf(extPosNed.att.raw[i] - x[6 + i], 2.0f * M_PIf);
+            compatible = compatible && fabsf(delta) <= EKF_BENCH_MAX_ANGLE_RAD;
+        }
+    }
+    if (!compatible) {
+        benchCoasting = true;
+        benchGoodFrames = 0;
+        return false;
+    }
+    if (benchCoasting) {
+        if (cmpTimeUs(now, benchLastGood) > EKF_BENCH_FRESH_US) {
+            benchGoodFrames = 0;
+        }
+        benchLastGood = now;
+        if (++benchGoodFrames < EKF_BENCH_GOOD_FRAMES) {
+            return false;
+        }
+    }
+    benchCoasting = false;
+    benchGoodFrames = 0;
+    benchLastFused = now;
+    return true;
+}
+#endif
 
 float ekf_Z[N_MEASUREMENTS] = {0.};
 float ekf_U[N_INPUTS] = {0.};
@@ -131,7 +296,7 @@ void initEkf(timeUs_t currentTimeUs) {
 	ekf_use_psi = ekfConfig()->use_angle_measurements[2];
 
 	// process noise covariance
-	float Q[N_STATES] = {
+	float Q[N_INPUTS] = {
 		((float) ekfConfig()->proc_noise_acc[0]) * 1e-4f, // ax
 		((float) ekfConfig()->proc_noise_acc[1]) * 1e-4f, // ay
 		((float) ekfConfig()->proc_noise_acc[2]) * 1e-4f, // az
@@ -179,10 +344,12 @@ void initEkf(timeUs_t currentTimeUs) {
 	ekf_set_P_diag(P_diag0);
 	ekf_initialized = true;
 	lastTimeUs = currentTimeUs;
+	// The initial pose has already been consumed. Reset this on reacquisition,
+	// including when the companion's timestamp has restarted after a dropout.
+	lastUpdateTimestamp = extLatestMsgTime;
 }
 
 void runEkf(timeUs_t currentTimeUs) {
-    static timeUs_t lastUpdateTimestamp = 0;
 	// PREDICTION STEP
     // FRD frame's, which we have now everywhere in INDIFlight
 	ekf_U[0] = GRAVITYf * ((float)acc.accADCf[0]) / ((float)acc.dev.acc_1G);
@@ -198,10 +365,23 @@ void runEkf(timeUs_t currentTimeUs) {
 	// PREDICTION STEP
 	float dt = (currentTimeUs - lastTimeUs) * 1e-6;
 	ekf_predict(ekf_U, dt);
+#ifdef USE_EKF_BENCH_RECOVERY
+    if (benchActive && benchCoasting && !benchPositionBounded()) {
+        benchLock();
+        lastTimeUs = currentTimeUs;
+        return;
+    }
+#endif
 
 	// UPDATE STEP 			(only when new measurement is available)
-	if (cmpTimeUs(extLatestMsgTime, lastUpdateTimestamp) > 0) {
+    if (extPosState != EXT_POS_NO_SIGNAL && cmpTimeUs(extLatestMsgTime, lastUpdateTimestamp) > 0) {
         lastUpdateTimestamp = extLatestMsgTime;
+#ifdef USE_EKF_BENCH_RECOVERY
+        if (benchActive && !benchAcceptMeasurement(currentTimeUs)) {
+            lastTimeUs = currentTimeUs;
+            return;
+        }
+#endif
 		ekf_Z[0] = extPosNed.pos.V.X;
 		ekf_Z[1] = extPosNed.pos.V.Y;
 		ekf_Z[2] = extPosNed.pos.V.Z;
@@ -221,6 +401,11 @@ void runEkf(timeUs_t currentTimeUs) {
 
 		// old update:
 		ekf_update(ekf_Z);
+#ifdef USE_EKF_BENCH_RECOVERY
+        if (benchActive) {
+            benchRememberState();
+        }
+#endif
 
 		// new update that takes into account the time delay:
 		// ekf_update_delayed(ekf_Z, extLatestMsgTime * 1e-6);
@@ -236,25 +421,54 @@ void runEkf(timeUs_t currentTimeUs) {
 }
 
 void updateEkf(timeUs_t currentTimeUs) {
-	// reset ekf EXT_POS_NO_SIGNAL
-    if (extPosState == EXT_POS_NO_SIGNAL) {
+#ifdef USE_EKF_BENCH_RECOVERY
+    const bool benchAllowed = benchAllowedNow();
+    if (benchAllowed != benchActive) {
+        // Never move a bench estimator state into the flight-control path, or vice versa.
+        benchActive = benchAllowed;
+        benchFixturePending = false;
+        benchCoasting = false;
+        benchGoodFrames = 0;
         ekf_initialized = false;
-    } else if (!ekf_initialized) {
-        // when ekf is not initialized, we need to wait for the first external position message
-        if (extPosState != EXT_POS_NO_SIGNAL) {
-            // INIT EKF
+    }
+    if (benchActive) {
+        if (ekf_initialized) {
+            const timeDelta_t age = cmpTimeUs(currentTimeUs, benchLastFused);
+            if (age >= EKF_BENCH_HOLD_US || cmpTimeUs(currentTimeUs, lastTimeUs) > EKF_BENCH_MAX_TICK_US) {
+                benchLock();
+            } else {
+                benchCoasting = benchCoasting || age >= EKF_BENCH_FRESH_US || extPosState == EXT_POS_NO_SIGNAL;
+                runEkf(currentTimeUs);
+            }
+        } else if ((!benchLocked && extPosState == EXT_POS_NEW_MESSAGE) || benchAcceptFixturePose(currentTimeUs)) {
+            benchLocked = false;
+            benchFixturePending = false;
+            benchGoodFrames = 0;
+            benchLastFused = currentTimeUs;
             initEkf(currentTimeUs);
+            benchRememberState();
         }
-    } else {
-        // ekf is initialized and POSITION_MODE, we can run the ekf
-		runEkf(currentTimeUs);
+    } else
+#endif
+    {
+        if (extPosState == EXT_POS_NO_SIGNAL) {
+            ekf_initialized = false;
+        } else if (!ekf_initialized) {
+            initEkf(currentTimeUs);
+        } else {
+            runEkf(currentTimeUs);
+        }
     }
 
     // run fallback in advance so it doesnt lose sync
     imuUpdateAttitude(currentTimeUs);
 
     // update system state with EKF data, if possible and configured
-    if (ekf_initialized && (extPosState != EXT_POS_NO_SIGNAL)) {
+    if (ekf_initialized && (extPosState != EXT_POS_NO_SIGNAL)
+#ifdef USE_EKF_BENCH_RECOVERY
+            && !ekfBenchPredicting()
+#endif
+        ) {
         // additional safety check: use EKF only, if recent update from optitrack
         float *ekf_X = ekf_get_X();
 

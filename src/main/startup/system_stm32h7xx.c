@@ -197,6 +197,13 @@ typedef struct pllConfig_s {
 } pllConfig_t;
 
 #if defined(STM32H743xx) || defined(STM32H750xx)
+#if HSE_VALUE == 16000000
+#define H743_PLL1_M 8
+#elif HSE_VALUE == 8000000
+#define H743_PLL1_M 4
+#else
+#error Unsupported H743/H750 HSE frequency
+#endif
 /*
    PLL1 configuration for different silicon revisions of H743 and H750.
 
@@ -214,7 +221,7 @@ typedef struct pllConfig_s {
 // 400MHz for Rev.Y (and Rev.X)
 pllConfig_t pll1ConfigRevY = {
     .clockMhz = 400,
-    .m = 4,
+    .m = H743_PLL1_M,
     .n = 400,
     .p = 2,
     .q = 8,
@@ -226,7 +233,7 @@ pllConfig_t pll1ConfigRevY = {
 // 480MHz for Rev.V
 pllConfig_t pll1ConfigRevV = {
     .clockMhz = 480,
-    .m = 4,
+    .m = H743_PLL1_M,
     .n = 480,
     .p = 2,
     .q = 8,
@@ -630,13 +637,13 @@ void SystemClock_Config(void)
 
     RCC_PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_SDMMC;
 
-#  if (HSE_VALUE != 8000000)
-#    error Unsupported external oscillator speed.  The calculations below are based on 8Mhz resonators
+#  if (HSE_VALUE != 8000000) && (HSE_VALUE != 16000000)
+#    error Unsupported external oscillator speed. Use an 8MHz or 16MHz resonator.
 // if you are seeing this, then calculate the PLL2 settings for your resonator and add support as required.
 #  else
 #    if defined(STM32H743xx) || defined(STM32H750xx) || defined(STM32H723xx) || defined(STM32H7A3xx) || defined(STM32H7A3xxQ) || defined(STM32H725xx)
-    RCC_PeriphClkInit.PLL2.PLL2M = 5;
-    RCC_PeriphClkInit.PLL2.PLL2N = 500; // 8Mhz (Oscillator Frequency) / 5 (PLL2M) = 1.6 * 500 (PLL2N) = 800Mhz.
+    RCC_PeriphClkInit.PLL2.PLL2M = HSE_VALUE / 1600000;
+    RCC_PeriphClkInit.PLL2.PLL2N = 500; // 1.6MHz PLL input, 800MHz VCO for either supported resonator.
     RCC_PeriphClkInit.PLL2.PLL2VCOSEL = RCC_PLL2VCOWIDE; // Wide VCO range:192 to 836 MHz
     RCC_PeriphClkInit.PLL2.PLL2RGE = RCC_PLL2VCIRANGE_0; // PLL2 input between 1 and 2Mhz (1.6)
     RCC_PeriphClkInit.PLL2.PLL2FRACN = 0;

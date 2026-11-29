@@ -99,8 +99,10 @@
 #define SDIO_DEVICE SDIODEV_1
 #define SDIO_USE_4BIT true
 // Keep the card at standard speed until a higher-speed mode is negotiated.
-// The H7 SDMMC kernel runs at 200 MHz: 200 / (2 * 4) = 25 MHz.
-#define SDCARD_SDIO_CLOCK_DIV 4
+// The H7 SDMMC kernel runs at 200 MHz: 200 / (2 * 8) = 12.5 MHz.
+#define SDCARD_SDIO_CLOCK_DIV 8
+// Absorb SD write latency spikes at the full 500 Hz Blackbox rate.
+#define AFATFS_NUM_CACHE_SECTORS 96
 #define ENABLE_BLACKBOX_LOGGING_ON_SDCARD_BY_DEFAULT
 // Store configuration in the internal Flash sector reserved by the H743 linker.
 // SD media is optional and remains available for blackbox logging.

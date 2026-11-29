@@ -172,11 +172,57 @@ void blackboxSITLBufferWrite(const uint8_t *new, const int len)
 
 void blackboxOpen(void)
 {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    if (blackboxConfig()->device == BLACKBOX_DEVICE_MSP) {
+        return;
+    }
+#endif
     serialPort_t *sharedBlackboxAndMspPort = findSharedSerialPort(FUNCTION_BLACKBOX, FUNCTION_MSP);
     if (sharedBlackboxAndMspPort) {
         mspSerialReleasePortIfAllocated(sharedBlackboxAndMspPort);
     }
 }
+
+#ifdef USE_MSP_BLACKBOX_STREAM
+#define BLACKBOX_MSP_CAPACITY 16384U
+#define BLACKBOX_MSP_CHUNK 128U
+static uint8_t blackboxMspBuffer[BLACKBOX_MSP_CAPACITY];
+static uint32_t blackboxMspId;
+static uint32_t blackboxMspReadOffset;
+static uint32_t blackboxMspWriteOffset;
+static bool blackboxMspActive;
+static bool blackboxMspOverflow;
+
+bool blackboxMspStreamRead(sbuf_t *src, sbuf_t *dst)
+{
+    if (sbufBytesRemaining(src) == 1 && sbufReadU8(src) == 1) {
+        const bool drained = blackboxMspReadOffset == blackboxMspWriteOffset;
+        sbufWriteU8(dst, drained && blackboxMspBenchStart());
+        return true;
+    }
+    if (sbufBytesRemaining(src) != 8 || blackboxConfig()->device != BLACKBOX_DEVICE_MSP) {
+        return false;
+    }
+    const uint32_t id = sbufReadU32(src);
+    const uint32_t offset = sbufReadU32(src);
+    if (blackboxMspId && id == blackboxMspId) {
+        if (offset < blackboxMspReadOffset || offset > blackboxMspWriteOffset) {
+            return false;
+        }
+        blackboxMspReadOffset = offset;
+    }
+    const uint32_t length = MIN(blackboxMspWriteOffset - blackboxMspReadOffset, BLACKBOX_MSP_CHUNK);
+    const uint32_t start = blackboxMspReadOffset % BLACKBOX_MSP_CAPACITY;
+    const uint32_t first = MIN(length, BLACKBOX_MSP_CAPACITY - start);
+    sbufWriteU8(dst, 1);
+    sbufWriteU8(dst, (blackboxMspActive ? 1 : 0) | (blackboxMspOverflow ? 2 : 0));
+    sbufWriteU32(dst, blackboxMspId);
+    sbufWriteU32(dst, blackboxMspReadOffset);
+    sbufWriteData(dst, blackboxMspBuffer + start, first);
+    sbufWriteData(dst, blackboxMspBuffer, length - first);
+    return true;
+}
+#endif
 
 #ifdef DEBUG_BB_OUTPUT
 static uint32_t bbBits;
@@ -192,6 +238,15 @@ void blackboxWrite(uint8_t value)
 #endif
 
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        if (blackboxMspWriteOffset - blackboxMspReadOffset >= BLACKBOX_MSP_CAPACITY) {
+            blackboxMspOverflow = true;
+        } else if (!blackboxMspOverflow) {
+            blackboxMspBuffer[blackboxMspWriteOffset++ % BLACKBOX_MSP_CAPACITY] = value;
+        }
+        break;
+#endif
 #ifdef USE_FLASHFS
     case BLACKBOX_DEVICE_FLASH:
         flashfsWriteByte(value); // Write byte asynchronously
@@ -320,6 +375,10 @@ void blackboxDeviceFlush(void)
 bool blackboxDeviceFlushForce(void)
 {
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        return true;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         // Nothing to speed up flushing on serial, as serial is continuously being drained out of its buffer
         return isSerialTransmitBufferEmpty(blackboxPort);
@@ -384,6 +443,18 @@ bool blackboxDeviceFlushForceComplete(void)
 bool blackboxDeviceOpen(void)
 {
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        if (blackboxMspReadOffset != blackboxMspWriteOffset) {
+            return false;
+        }
+        blackboxMspId++;
+        blackboxMspReadOffset = blackboxMspWriteOffset = 0;
+        blackboxMspOverflow = false;
+        blackboxMspActive = true;
+        blackboxMaxHeaderBytesPerIteration = BLACKBOX_TARGET_HEADER_BUDGET_PER_ITERATION;
+        return true;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         {
             const serialPortConfig_t *portConfig = findSerialPortConfig(FUNCTION_BLACKBOX);
@@ -562,6 +633,11 @@ bool isBlackboxErased(void)
 void blackboxDeviceClose(void)
 {
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        blackboxMspActive = false;
+        break;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         // Can immediately close without attempting to flush any remaining data.
         // Since the serial port could be shared with other processes, we have to give it back here
@@ -796,6 +872,10 @@ bool isBlackboxDeviceFull(void)
 bool isBlackboxDeviceWorking(void)
 {
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        return blackboxMspActive;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         return blackboxPort != NULL;
 
@@ -840,6 +920,11 @@ void blackboxReplenishHeaderBudget(void)
     int32_t freeSpace;
 
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        freeSpace = BLACKBOX_MSP_CAPACITY - (blackboxMspWriteOffset - blackboxMspReadOffset);
+        break;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         freeSpace = serialTxBytesFree(blackboxPort);
         break;
@@ -890,6 +975,10 @@ blackboxBufferReserveStatus_e blackboxDeviceReserveBufferSpace(int32_t bytes)
 
     // Handle failure:
     switch (blackboxConfig()->device) {
+#ifdef USE_MSP_BLACKBOX_STREAM
+    case BLACKBOX_DEVICE_MSP:
+        return BLACKBOX_RESERVE_TEMPORARY_FAILURE;
+#endif
     case BLACKBOX_DEVICE_SERIAL:
         /*
          * One byte of the tx buffer isn't available for user data (due to its circular list implementation),

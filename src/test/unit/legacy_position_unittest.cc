@@ -41,6 +41,27 @@ TEST_F(LegacyPosition, MapsHoverAndThrustIncreases)
     EXPECT_FLOAT_EQ(1.f, command->throttle);
 }
 
+TEST_F(LegacyPosition, PreservesVerticalProjectionDuringTilt)
+{
+    const fp_quaternion_t roll25 = {std::cos(0.21816616f), std::sin(0.21816616f), 0.f, 0.f};
+    const float result = legacyPositionProtectVerticalThrust(&roll25, -GRAVITYf, -GRAVITYf);
+    EXPECT_NEAR(-GRAVITYf / std::cos(0.43633231f), result, 0.0001f);
+    EXPECT_FLOAT_EQ(-GRAVITYf, legacyPositionProtectVerticalThrust(&level, -GRAVITYf, -GRAVITYf));
+    EXPECT_FLOAT_EQ(-12.f, legacyPositionProtectVerticalThrust(&roll25, -12.f, -GRAVITYf));
+}
+
+TEST_F(LegacyPosition, BoundsCorrectionAndFadesOutAtLargeTilt)
+{
+    const fp_quaternion_t roll40 = {std::cos(0.34906585f), std::sin(0.34906585f), 0.f, 0.f};
+    const fp_quaternion_t inverted = {0.f, 1.f, 0.f, 0.f};
+    const float result = legacyPositionProtectVerticalThrust(&roll40, -5.f, -GRAVITYf);
+    EXPECT_LT(result, -5.f);
+    EXPECT_GT(result, -6.f);
+    EXPECT_FLOAT_EQ(-6.f, legacyPositionProtectVerticalThrust(&level, -5.f, -GRAVITYf));
+    EXPECT_FLOAT_EQ(-5.f, legacyPositionProtectVerticalThrust(&inverted, -5.f, -GRAVITYf));
+    EXPECT_FLOAT_EQ(0.f, legacyPositionProtectVerticalThrust(&level, 0.f, -GRAVITYf));
+}
+
 TEST_F(LegacyPosition, UsesShortestBodyAxisRotationAndLimit)
 {
     const fp_quaternion_t roll10 = {std::cos(0.08726646f), std::sin(0.08726646f), 0.f, 0.f};

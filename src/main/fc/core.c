@@ -1571,8 +1571,13 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
         && !isLaunchControlActive() && !isFlipOverAfterCrashActive() && posCtlHasLocalHoldCommand()) {
         fp_quaternion_t attitudeEstimate;
         getAttitudeQuaternion(&attitudeEstimate);
+        float thrustSpecificForce = spfSpBodyFromPos.V.Z;
+        if (posSetpointState != EXT_POS_NO_SIGNAL) {
+            thrustSpecificForce = legacyPositionProtectVerticalThrust(&attitudeEstimate,
+                thrustSpecificForce, accSpNedFromPos.V.Z - GRAVITYf);
+        }
         positionTransition = legacyPositionUpdate(&attSpNedFromPos, &attitudeEstimate, &rateSpBodyFromPos,
-            posSpNed.trackPsi, spfSpBodyFromPos.V.Z, pidRuntime.levelGain, posRuntime.yaw_p,
+            posSpNed.trackPsi, thrustSpecificForce, pidRuntime.levelGain, posRuntime.yaw_p,
             currentControlRateProfile->rate_limit, legacyPositionConfig()->hoverThrottle, currentTimeUs);
     } else {
         positionTransition = legacyPositionClear();

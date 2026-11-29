@@ -52,30 +52,59 @@ pos_setpoint_ned_t posSpNed;
 ext_pos_state_t posSetpointState = EXT_POS_NO_SIGNAL;
 
 
-void checkNewPos(void) {
-    if (piMsgExternalPoseRxState < PI_MSG_RX_STATE_NONE) {
-        // data (already) message available
-        timeUs_t currentMsgTime = piMsgExternalPoseRx->time_us;
-        timeDelta_t deltaMsgs = cmpTimeUs(currentMsgTime, extLatestMsgTime);
-        if (deltaMsgs != 0) {
-            // new message available
-            extPosState = EXT_POS_NEW_MESSAGE;
-            extLatestMsgTime = currentMsgTime;
-        } else {
-            // assume still valid for now
-            extPosState = EXT_POS_STILL_VALID;
-        }
+static pi_EXTERNAL_POSE_t mspPose;
+static bool mspPoseSeen;
+static const pi_EXTERNAL_POSE_t *activeExternalPose;
+uint32_t externalPoseMspCount;
+timeUs_t externalPoseMspLastRx;
 
-        // regardless of new or old message, we may have timeout
-        timeDelta_t delta = cmpTimeUs(micros(), extLatestMsgTime);
-        if (delta > EXT_POS_TIMEOUT_US) {
-            // signal lost
-            extPosState = EXT_POS_NO_SIGNAL;
+bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
+{
+    for (unsigned i = 0; i < EXT_POSE_MSP_FLOAT_COUNT; i++) {
+        if (!isfinite(values[i]) || fabsf(values[i]) > (i < 3 ? 10000.0f : (i < 6 ? 100.0f : 1.01f))) {
+            return false;
         }
-    } else {
-        // data (noy yet) message available
-        extPosState = EXT_POS_NO_SIGNAL;
     }
+    const float norm2 = sq(values[6]) + sq(values[7]) + sq(values[8]) + sq(values[9]);
+    if (norm2 < 0.96f || norm2 > 1.04f) {
+        return false;
+    }
+    const float invNorm = 1.0f / sqrtf(norm2);
+    mspPose = (pi_EXTERNAL_POSE_t) {
+        .time_us = receivedAt,
+        .ned_x = values[0], .ned_y = values[1], .ned_z = values[2],
+        .ned_xd = values[3], .ned_yd = values[4], .ned_zd = values[5],
+        .body_qi = invNorm * values[6], .body_qx = invNorm * values[7],
+        .body_qy = invNorm * values[8], .body_qz = invNorm * values[9],
+    };
+    externalPoseMspLastRx = receivedAt;
+    externalPoseMspCount++;
+    mspPoseSeen = true;
+    return true;
+}
+
+void checkNewPos(void) {
+    const timeUs_t now = micros();
+    const pi_EXTERNAL_POSE_t *pose = NULL;
+    if (mspPoseSeen && cmpTimeUs(now, externalPoseMspLastRx) >= EXT_POS_TIMEOUT_US) {
+        mspPoseSeen = false;
+    }
+    if (mspPoseSeen) {
+        pose = &mspPose;
+    } else if (piMsgExternalPoseRxState < PI_MSG_RX_STATE_NONE &&
+               cmpTimeUs(now, piMsgExternalPoseRx->time_us) <= EXT_POS_TIMEOUT_US) {
+        pose = piMsgExternalPoseRx;
+    }
+
+    if (!pose) {
+        extPosState = EXT_POS_NO_SIGNAL;
+    } else if (!activeExternalPose || pose->time_us != extLatestMsgTime) {
+        extPosState = EXT_POS_NEW_MESSAGE;
+        extLatestMsgTime = pose->time_us;
+    } else {
+        extPosState = EXT_POS_STILL_VALID;
+    }
+    activeExternalPose = pose;
 }
 
 void getExternalPos(timeUs_t current) {
@@ -92,21 +121,21 @@ void getExternalPos(timeUs_t current) {
     switch (extPosState) {
         case EXT_POS_NEW_MESSAGE:
             // time stamp
-            extPosNed.time_us = piMsgExternalPoseRx->time_us;
+            extPosNed.time_us = activeExternalPose->time_us;
             // process new message (should be NED)
-            extPosNed.pos.V.X = piMsgExternalPoseRx->ned_x;
-            extPosNed.pos.V.Y = piMsgExternalPoseRx->ned_y;
-            extPosNed.pos.V.Z = piMsgExternalPoseRx->ned_z;
-            extPosNed.vel.V.X = piMsgExternalPoseRx->ned_xd;
-            extPosNed.vel.V.Y = piMsgExternalPoseRx->ned_yd;
-            extPosNed.vel.V.Z = piMsgExternalPoseRx->ned_zd;
+            extPosNed.pos.V.X = activeExternalPose->ned_x;
+            extPosNed.pos.V.Y = activeExternalPose->ned_y;
+            extPosNed.pos.V.Z = activeExternalPose->ned_z;
+            extPosNed.vel.V.X = activeExternalPose->ned_xd;
+            extPosNed.vel.V.Y = activeExternalPose->ned_yd;
+            extPosNed.vel.V.Z = activeExternalPose->ned_zd;
             fp_euler_t eulers;
             fp_quaternion_t quat;
             // the quaternion x,y,z should be NED
-            quat.w = piMsgExternalPoseRx->body_qi;
-            quat.x = piMsgExternalPoseRx->body_qx;
-            quat.y = piMsgExternalPoseRx->body_qy;
-            quat.z = piMsgExternalPoseRx->body_qz;
+            quat.w = activeExternalPose->body_qi;
+            quat.x = activeExternalPose->body_qx;
+            quat.y = activeExternalPose->body_qy;
+            quat.z = activeExternalPose->body_qz;
             fp_quaternionProducts_t qP;
             quaternionProducts_of_quaternion(&qP, &quat);
             fp_euler_of_quaternionProducts (&eulers, &qP);
@@ -200,16 +229,16 @@ void getFakeGps(timeUs_t current) {
 }
 
 void getPosSetpoint(timeUs_t current) {
-    UNUSED(current);
-
     static timeUs_t latestSetpointTime = 0;
+    static timeUs_t lastAcceptedAt = 0;
 
     if (piMsgPosSetpointRx) {
         timeUs_t currentSetpointTime = piMsgPosSetpointRx->time_us;
         timeDelta_t deltaMsgs = cmpTimeUs(currentSetpointTime, latestSetpointTime);
-        bool newMsg = (deltaMsgs != 0);
+        bool newMsg = (latestSetpointTime == 0) || deltaMsgs > 0;
         if (newMsg) {
             latestSetpointTime = currentSetpointTime;
+            lastAcceptedAt = current;
             posSpNed.pos.V.X = piMsgPosSetpointRx->ned_x;
             posSpNed.pos.V.Y = piMsgPosSetpointRx->ned_y;
             posSpNed.pos.V.Z = piMsgPosSetpointRx->ned_z;
@@ -219,10 +248,18 @@ void getPosSetpoint(timeUs_t current) {
             posSpNed.psi = DEGREES_TO_RADIANS(piMsgPosSetpointRx->yaw);
             posSpNed.trackPsi = true;
             posSetpointState = EXT_POS_NEW_MESSAGE;
-        } else if (posSetpointState != EXT_POS_NO_SIGNAL) {
-            // if not no-signalled by other means, just keep this
+        }
+
+        // A target is fresh only for a bounded interval measured by the
+        // flight controller's monotonic receive clock. Replayed, duplicate,
+        // or out-of-order frames never renew this interval.
+        if (lastAcceptedAt == 0 || cmpTimeUs(current, lastAcceptedAt) >= POS_SETPOINT_OUTDATED_US) {
+            posSetpointState = EXT_POS_NO_SIGNAL;
+        } else if (posSetpointState != EXT_POS_NO_SIGNAL && !newMsg) {
             posSetpointState = EXT_POS_STILL_VALID;
         }
+    } else {
+        posSetpointState = EXT_POS_NO_SIGNAL;
     }
 }
 

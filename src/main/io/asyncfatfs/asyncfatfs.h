@@ -77,6 +77,11 @@ bool afatfs_ftell(afatfsFilePtr_t file, uint32_t *position);
 
 bool afatfs_mkdir(const char *filename, afatfsFileCallback_t complete);
 bool afatfs_chdir(afatfsFilePtr_t dirHandle);
+#ifdef USE_MSP_BLACKBOX_SD_EXPORT
+// Independent read-only handles: neither changes the working directory.
+afatfsFilePtr_t afatfs_openRootForRead(void);
+afatfsFilePtr_t afatfs_openEntryForRead(const fatDirectoryEntry_t *entry);
+#endif
 
 void afatfs_findFirst(afatfsFilePtr_t directory, afatfsFinder_t *finder);
 afatfsOperationStatus_e afatfs_findNext(afatfsFilePtr_t directory, afatfsFinder_t *finder, fatDirectoryEntry_t **dirEntry);

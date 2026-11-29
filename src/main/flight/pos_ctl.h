@@ -48,9 +48,8 @@ typedef struct positionProfile_s {
     uint8_t weathervane_p; // deg/s per deg * 10
     uint16_t weathervane_min_v; // cm/s min speed to use weathervaneing
     uint8_t use_spf_attenuation;  // bool: enable correcting thrust setpoint if target attitude has not yet been reached
-    // --- inaccessible from CLI / dump files for now
-    uint16_t vert_max_iterm; // cm/s
-    uint16_t horz_max_iterm; // cm/s
+    uint16_t vert_max_iterm; // centimetres of integrated velocity error
+    uint16_t horz_max_iterm; // centimetres of integrated velocity error
 } positionProfile_t;
 
 typedef struct positionRuntime_s {

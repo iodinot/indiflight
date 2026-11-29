@@ -1,0 +1,23 @@
+LD_SCRIPT = $(LINKER_DIR)/stm32_flash_h743_2m.ld
+H743xI_TARGETS += $(TARGET)
+HSE_VALUE = 16000000
+FEATURES += VCP SDCARD_SDIO
+
+# Define feature gates before common_pre.h is processed.
+EXTRA_FLAGS += -DCLOUD_BUILD -DBOARD_NAME=NxtPX4v2 -DMANUFACTURER_ID=HKST \
+    -DUSE_GYRO -DUSE_ACC -DUSE_ACCGYRO_BMI088 -DUSE_DSHOT \
+    -DUSE_BLACKBOX -DUSE_SDCARD -DUSE_BARO -DUSE_BARO_DPS310 -DUSE_MAG \
+    -DUSE_SERIALRX -DUSE_SERIALRX_SBUS -DUSE_SERIALRX_CRSF \
+    -DUSE_TELEMETRY -DUSE_TELEMETRY_CRSF -DUSE_TELEMETRY_PI \
+    -DPI_STATS -DPI_USE_PRINT_MSGS -DUSE_GPS_PI -DUSE_GPS \
+    -DUSE_INDI -DUSE_POS_CTL -DUSE_VEL_CTL -DUSE_TRAJECTORY_TRACKER -DUSE_PINIO -DUSE_EKF
+
+TARGET_SRC = \
+    flight/motor_test.c \
+    blackbox/blackbox_sd_export.c \
+    drivers/accgyro/accgyro_mpu.c \
+    drivers/accgyro/accgyro_spi_bmi088.c \
+    drivers/inverter.c \
+    $(addprefix drivers/barometer/,$(notdir $(wildcard $(SRC_DIR)/drivers/barometer/*.c))) \
+    $(addprefix drivers/compass/,$(notdir $(wildcard $(SRC_DIR)/drivers/compass/*.c)))
+

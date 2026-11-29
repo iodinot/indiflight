@@ -20,6 +20,11 @@
 
 #pragma once
 
+#ifdef USE_MSP_BLACKBOX_STREAM
+#include "common/streambuf.h"
+bool blackboxMspStreamRead(sbuf_t *src, sbuf_t *dst);
+#endif
+
 typedef enum {
     BLACKBOX_RESERVE_SUCCESS,
     BLACKBOX_RESERVE_TEMPORARY_FAILURE,

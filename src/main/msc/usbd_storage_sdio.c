@@ -42,6 +42,7 @@
 #include "drivers/light_led.h"
 #include "drivers/sdcard.h"
 #include "drivers/sdmmc_sdio.h"
+#include "drivers/time.h"
 #include "drivers/usb_msc.h"
 
 #include "pg/pg.h"
@@ -100,6 +101,7 @@ static int8_t STORAGE_Write (uint8_t lun,
                         uint16_t blk_len);
 
 static int8_t STORAGE_GetMaxLun (void);
+static bool storageInitialized;
 
 /* USB Mass storage Standard Inquiry Data */
 static uint8_t  STORAGE_Inquirydata[] = {//36
@@ -158,6 +160,7 @@ USBD_STORAGE_cb_TypeDef USBD_MSC_MICRO_SDIO_fops =
 *******************************************************************************/
 static int8_t STORAGE_Init (uint8_t lun)
 {
+    storageInitialized = false;
     //Initialize SD_DET
     const IO_t sd_det = IOGetByTag(sdcardConfig()->cardDetectTag);
     IOInit(sd_det, OWNER_SDCARD_DETECT, 0);
@@ -166,16 +169,14 @@ static int8_t STORAGE_Init (uint8_t lun)
     UNUSED(lun);
     LED0_OFF;
 
-#ifdef USE_DMA_SPEC
+#if defined(STM32H7) // H7 SDMMC uses its own IDMA, not a DMA1/2 stream.
+    if (!SD_Initialize_LL(0)) {
+#elif defined(USE_DMA_SPEC)
     const dmaChannelSpec_t *dmaChannelSpec = dmaGetChannelSpecByPeripheral(DMA_PERIPH_SDIO, 0, sdioConfig()->dmaopt);
 
     if (!dmaChannelSpec || !SD_Initialize_LL((DMA_ARCH_TYPE *)dmaChannelSpec->ref)) {
 #else
-#if defined(STM32H7) // H7 uses IDMA
-    if (!SD_Initialize_LL(0)) {
-#else
     if (!SD_Initialize_LL(SDCARD_SDIO_DMA_OPT)) {
-#endif
 #endif // USE_DMA_SPEC
         return 1;
     }
@@ -187,6 +188,7 @@ static int8_t STORAGE_Init (uint8_t lun)
         return 1;
     }
 
+    storageInitialized = true;
     mscSetActive();
 
     return 0;
@@ -206,7 +208,7 @@ static int8_t STORAGE_GetCapacity (uint8_t lun, uint32_t *block_num, uint32_t *b
 #endif
 {
     UNUSED(lun);
-    if (!sdcard_isInserted()) {
+    if (!storageInitialized || !sdcard_isInserted()) {
         return -1;
     }
     SD_GetCardInfo();
@@ -227,7 +229,7 @@ static int8_t  STORAGE_IsReady (uint8_t lun)
 {
     UNUSED(lun);
     int8_t ret = -1;
-    if (SD_GetState() == true && sdcard_isInserted()) {
+    if (storageInitialized && SD_GetState() == true && sdcard_isInserted()) {
         ret = 0;
     }
     return ret;
@@ -259,13 +261,25 @@ static int8_t STORAGE_Read (uint8_t lun,
                  uint16_t blk_len)
 {
     UNUSED(lun);
-    if (!sdcard_isInserted()) {
+    if (!storageInitialized || !sdcard_isInserted()) {
         return -1;
     }
     //buf should be 32bit aligned, but usually is so we don't do byte alignment
     if (SD_ReadBlocks_DMA(blk_addr, (uint32_t*) buf, 512, blk_len) == 0) {
-        while (SD_CheckRead());
-        while(SD_GetState() == false);
+        const uint32_t started = millis();
+        while (SD_CheckRead() == SD_BUSY) {
+            if ((uint32_t)(millis() - started) >= 1000) {
+                return -1;
+            }
+        }
+        if (SD_CheckRead() != SD_OK) {
+            return -1;
+        }
+        while (!SD_GetState()) {
+            if ((uint32_t)(millis() - started) >= 1000) {
+                return -1;
+            }
+        }
         mscSetActive();
         return 0;
     }
@@ -284,13 +298,25 @@ static int8_t STORAGE_Write (uint8_t lun,
                   uint16_t blk_len)
 {
     UNUSED(lun);
-    if (!sdcard_isInserted()) {
+    if (!storageInitialized || !sdcard_isInserted()) {
         return -1;
     }
     //buf should be 32bit aligned, but usually is so we don't do byte alignment
     if (SD_WriteBlocks_DMA(blk_addr, (uint32_t*) buf, 512, blk_len) == 0) {
-        while (SD_CheckWrite());
-        while(SD_GetState() == false);
+        const uint32_t started = millis();
+        while (SD_CheckWrite() == SD_BUSY) {
+            if ((uint32_t)(millis() - started) >= 1000) {
+                return -1;
+            }
+        }
+        if (SD_CheckWrite() != SD_OK) {
+            return -1;
+        }
+        while (!SD_GetState()) {
+            if ((uint32_t)(millis() - started) >= 1000) {
+                return -1;
+            }
+        }
         mscSetActive();
         return 0;
     }

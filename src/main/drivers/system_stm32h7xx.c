@@ -104,6 +104,10 @@ void systemInit(void)
 
     // cache RCC->RSR value to use it in isMPUSoftReset() and others
     cachedRccCsrValue = RCC->RSR;
+#ifdef USE_RESET_STATUS_DIAGNOSTICS
+    // Preserve this boot's flags in RAM, then distinguish the next reset.
+    __HAL_RCC_CLEAR_RESET_FLAGS();
+#endif
 
     /* Accounts for OP Bootloader, set the Vector Table base address as specified in .ld file */
     //extern void *isr_vector_table_base;

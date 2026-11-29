@@ -21,6 +21,26 @@ static legacyPositionSetpoint_t setpoint;
 static bool active;
 static uint32_t startedUs;
 
+float legacyPositionProtectVerticalThrust(const fp_quaternion_t *attitude,
+    float bodySpecificForce, float nedVerticalSpecificForce)
+{
+    const float cosTilt = 1.f - 2.f * (sq(attitude->x) + sq(attitude->y));
+    const float cos45 = 0.70710678f;
+    const float cos35 = 0.81915204f;
+    if (!(cosTilt > cos45) || !(bodySpecificForce < 0.f) || !(nedVerticalSpecificForce < 0.f)
+        || !isfinite(bodySpecificForce) || !isfinite(nedVerticalSpecificForce)) {
+        return bodySpecificForce;
+    }
+
+    // Retain the commanded thrust vector but cover a shortage in its vertical projection.
+    const float existingThrust = -bodySpecificForce;
+    const float requiredThrust = -nedVerticalSpecificForce / cosTilt;
+    const float correction = constrainf(requiredThrust - existingThrust, 0.f, 0.20f * existingThrust);
+    // Fade the protection out at large attitude errors.
+    const float authority = constrainf((cosTilt - cos45) / (cos35 - cos45), 0.f, 1.f);
+    return -(existingThrust + correction * authority);
+}
+
 bool legacyPositionUpdate(const fp_quaternion_t *target, const fp_quaternion_t *current,
     const fp_vector_t *rateFeedforward, bool trackYaw, float thrustSpecificForce,
     float levelGain, float yawGain, const uint16_t rateLimit[3], uint16_t hoverThrottle,

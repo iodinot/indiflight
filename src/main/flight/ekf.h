@@ -52,6 +52,12 @@ typedef struct ekfConfig_s {
 
 PG_DECLARE(ekfConfig_t, ekfConfig);
 
+extern bool ekf_initialized;
+#ifdef USE_EKF_BENCH_RECOVERY
+bool ekfBenchPredicting(void);
+bool ekfBenchWithholdsVision(void);
+bool ekfBenchRequestFixtureRecovery(timeUs_t now);
+#endif
 void updateEkf(timeUs_t currentTimeUs);
 
 #endif // EKF_H
