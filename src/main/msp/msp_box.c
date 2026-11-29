@@ -203,7 +203,7 @@ void initActiveBoxIds(void)
 #ifdef USE_LEARNER
     BME(BOXLEARNER);
 #endif
-#ifdef USE_NN_CONTROL
+#if defined(USE_NN_CONTROL) || defined(USE_POLICY_TAKEOVER)
     BME(BOXNNCTL);
 #endif
 #ifdef USE_INDI

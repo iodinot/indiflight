@@ -32,6 +32,13 @@ static bool finiteVector(const float *values, unsigned count)
     return true;
 }
 
+static bool relatchGoal;
+
+void policyObservationRelatchGoal(void)
+{
+    relatchGoal = true;
+}
+
 static void observeEkf(policyObservation_t *sample, timeUs_t now)
 {
     uint32_t generation;
@@ -42,7 +49,7 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
     }
     sample->poseAge = policyTimestampAge(&poseTime, now);
     sample->goalGeneration = latest.goalGeneration;
-    const bool haveGoal = (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation;
+    const bool haveGoal = !relatchGoal && (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation;
     if (haveGoal) {
         sample->flags |= POLICY_GOAL_LATCHED;
         memcpy(sample->goalNed, latest.goalNed, sizeof(sample->goalNed));
@@ -70,6 +77,7 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
 
     sample->flags |= POLICY_EKF_VALID | POLICY_GOAL_LATCHED;
     if (!haveGoal) {
+        relatchGoal = false;
         memcpy(sample->goalNed, x, sizeof(sample->goalNed));
         sample->goalGeneration = generation;
     }

@@ -75,6 +75,9 @@
 #include "flight/legacy_position.h"
 #include "flight/pos_ctl.h"
 #include "flight/policy_observation.h"
+#ifdef USE_POLICY_TAKEOVER
+#include "flight/policy_shadow.h"
+#endif
 #endif
 #include "flight/indi.h"
 #include "flight/indi_init.h"
@@ -1564,6 +1567,26 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
     DEBUG_SET(DEBUG_PIDLOOP, 0, micros() - currentTimeUs);
 
     subTaskRcCommand(currentTimeUs);
+#ifdef USE_POLICY_TAKEOVER
+    float policyMotors[4];
+    const bool liveRx = rxIsReceivingSignal() && rxAreFlightChannelsValid() && !failsafeIsActive()
+        && !IS_RC_MODE_ACTIVE(BOXFAILSAFE) && !IS_RC_MODE_ACTIVE(BOXPARALYZE);
+    const bool permitted = rcData[THROTTLE] >= rxConfig()->mincheck
+        && !FLIGHT_MODE(FAILSAFE_MODE | GPS_RESCUE_MODE | CATAPULT_MODE | LEARNER_MODE)
+        && !isLaunchControlActive() && !isFlipOverAfterCrashActive()
+        && !featureIsEnabled(FEATURE_3D) && isMotorProtocolDshot() && getMotorCount() == 4;
+    const bool usePolicy = policyTakeoverMotors(micros(), ARMING_FLAG(ARMED) && liveRx,
+        IS_RC_MODE_ACTIVE(BOXNNCTL), permitted, mixerRuntime.motorOutputLow,
+        mixerRuntime.motorOutputHigh, motor_normalized, policyMotors);
+    if (usePolicy != !!FLIGHT_MODE(NN_MODE)) {
+        if (usePolicy) {
+            ENABLE_FLIGHT_MODE(NN_MODE);
+        } else {
+            DISABLE_FLIGHT_MODE(NN_MODE);
+        }
+        pidResetIterm();
+    }
+#endif
 
 #ifdef USE_LEGACY_PID_POSITION
     bool positionTransition;
@@ -1593,6 +1616,11 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
         motor_normalized[motor] = 0.;
     }
 
+#ifdef USE_POLICY_TAKEOVER
+    if (usePolicy) {
+        memcpy(motor_normalized, policyMotors, sizeof(policyMotors));
+    } else
+#endif
 #ifdef USE_NN_CONTROL
     if (FLIGHT_MODE(NN_MODE)) {
         uint8_t rate_denom = MAX(1, nnConfig()->rate_denom);

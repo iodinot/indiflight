@@ -62,5 +62,6 @@ typedef struct policyObservation_s {
 } policyObservation_t;
 
 const policyObservation_t *policyObservationLatest(void);
+void policyObservationRelatchGoal(void);
 void policyObservationUpdate(timeUs_t loopTimeUs);
 bool policyObservationWrite(sbuf_t *out);
