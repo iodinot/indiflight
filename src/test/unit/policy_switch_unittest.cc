@@ -10,6 +10,7 @@ extern "C" {
 #include "fc/runtime_config.h"
 #include "flight/policy_observation.h"
 #include "flight/policy_shadow.h"
+#include "flight/sparrone0_policy.h"
 
 armingFlag_e armingFlags;
 static timeUs_t clockUs;
@@ -66,9 +67,9 @@ void frame()
     ++sample.sequence;
     sample.sampledAt = clockUs;
     unsigned slices = 0;
-    while (policyShadowCheck(clockUs, 0) && slices++ < 12)
+    while (policyShadowCheck(clockUs, 0) && slices++ < SPARRONE0_GATE_SLICES + 4)
         policyShadowRun(clockUs);
-    EXPECT_LE(slices, 10u);
+    EXPECT_LE(slices, unsigned(SPARRONE0_GATE_SLICES + 2));
 }
 
 TEST(PolicySwitch, Aux4BoundariesAndBinding)
@@ -98,6 +99,8 @@ TEST(PolicySwitch, ColdEntryShadowTransitionsAndFaults)
     EXPECT_FALSE(tick(off, true));
     EXPECT_FALSE(tick(high, true));
     EXPECT_EQ(readStatus().flags & 192, 64);
+    frame();
+    EXPECT_FALSE(tick(high, true));
     frame();
     EXPECT_FALSE(tick(high, true));
     frame();

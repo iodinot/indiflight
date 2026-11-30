@@ -21,6 +21,10 @@ static bool scheduled;
 static timeUs_t scheduledAt;
 static uint32_t lastPoseCount;
 static policyTimestamp_t poseTime;
+static float operatorGoalNed[3];
+static uint32_t operatorGoalGeneration, goalRevision;
+static bool operatorGoal;
+
 
 static bool finiteVector(const float *values, unsigned count)
 {
@@ -49,8 +53,16 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
     }
     sample->poseAge = policyTimestampAge(&poseTime, now);
     sample->goalGeneration = latest.goalGeneration;
-    const bool haveGoal = !relatchGoal && (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation;
-    if (haveGoal) {
+    if (operatorGoal && operatorGoalGeneration != generation) {
+        operatorGoal = false;
+    }
+    sample->goalRevision = goalRevision;
+    const bool haveGoal = operatorGoal || (!relatchGoal && (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation);
+    if (operatorGoal) {
+        sample->flags |= POLICY_GOAL_LATCHED | POLICY_GOAL_OPERATOR;
+        sample->goalGeneration = generation;
+        memcpy(sample->goalNed, operatorGoalNed, sizeof(sample->goalNed));
+    } else if (haveGoal) {
         sample->flags |= POLICY_GOAL_LATCHED;
         memcpy(sample->goalNed, latest.goalNed, sizeof(sample->goalNed));
     }
@@ -76,8 +88,8 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
     }
 
     sample->flags |= POLICY_EKF_VALID | POLICY_GOAL_LATCHED;
+    relatchGoal = false;
     if (!haveGoal) {
-        relatchGoal = false;
         memcpy(sample->goalNed, x, sizeof(sample->goalNed));
         sample->goalGeneration = generation;
     }
@@ -132,7 +144,7 @@ void policyObservationUpdate(timeUs_t loopTimeUs)
             if (sample.rpmAge[i] < POLICY_RPM_MAX_AGE_US && poleCount > 0 && !(poleCount & 1)) {
                 sample.flags |= POLICY_RPM_VALID_1 << i;
                 // Logical motor order M1, M2, M3, M4. Both backends associate pins at init.
-                const float scale = (200.0f * (2.0f * M_PIf) / (60.0f * 1989.2923818869797f)) / poleCount;
+                const float scale = (200.0f * (2.0f * M_PIf) / (60.0f * 2020.4923623f)) / poleCount;
                 sample.values[12 + i] = erpm * scale;
             }
         }
@@ -155,6 +167,62 @@ static void writeFloat(sbuf_t *out, float value)
 const policyObservation_t *policyObservationLatest(void)
 {
     return available ? &latest : NULL;
+}
+
+bool policyObservationSetGoal(sbuf_t *in, sbuf_t *out)
+{
+    enum { VERSION = 1, SET_COORDINATES = 1, CAPTURE_POSITION = 2 };
+    const int requestSize = sbufBytesRemaining(in);
+    if ((requestSize != 2 && requestSize != 14) || sbufBytesRemaining(out) < 18
+        || sbufReadU8(in) != VERSION) {
+        return false;
+    }
+    const uint8_t mode = sbufReadU8(in);
+    if ((mode != SET_COORDINATES || requestSize != 14) && (mode != CAPTURE_POSITION || requestSize != 2)) {
+        return false;
+    }
+
+    const timeUs_t now = micros();
+    uint32_t generation;
+    const uint32_t fusionAge = ekfPolicyFusionAge(now, &generation);
+    if (!available || !(latest.flags & POLICY_EKF_VALID) || latest.goalGeneration != generation
+        || !ekf_initialized || extPosState == EXT_POS_NO_SIGNAL
+        || fusionAge >= EXT_POS_TIMEOUT_US || policyTimestampAge(&poseTime, now) >= EXT_POS_TIMEOUT_US) {
+        return false;
+    }
+#ifdef USE_EKF_BENCH_RECOVERY
+    if (ekfBenchPredicting()) {
+        return false;
+    }
+#endif
+
+    float goal[3];
+    if (mode == CAPTURE_POSITION) {
+        memcpy(goal, ekf_get_X(), sizeof(goal));
+    } else {
+        for (unsigned i = 0; i < 3; i++) {
+            const uint32_t bits = sbufReadU32(in);
+            memcpy(&goal[i], &bits, sizeof(bits));
+        }
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        if (!isfinite(goal[i]) || fabsf(goal[i]) > 10000.0f) {
+            return false;
+        }
+    }
+
+    operatorGoal = true;
+    operatorGoalGeneration = generation;
+    memcpy(operatorGoalNed, goal, sizeof(goal));
+    ++goalRevision;
+
+    sbufWriteU8(out, VERSION);
+    sbufWriteU8(out, mode);
+    sbufWriteU32(out, generation);
+    for (unsigned i = 0; i < 3; i++) {
+        writeFloat(out, goal[i]);
+    }
+    return true;
 }
 
 bool policyObservationWrite(sbuf_t *out)

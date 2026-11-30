@@ -4422,6 +4422,12 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         }
 #endif
 #ifdef USE_POLICY_OBSERVATION
+    } else if (cmdMSP == MSP2_INDI_POLICY_SET_GOAL) {
+        if (!mspPostProcessFn || srcDesc < 0
+            || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || ARMING_FLAG(ARMED) || !policyObservationSetGoal(src, dst)) {
+            ret = MSP_RESULT_ERROR;
+        }
     } else if (cmdMSP == MSP2_INDI_POLICY_OBSERVATION) {
         if (sbufBytesRemaining(src) || !mspPostProcessFn || srcDesc < 0
             || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)

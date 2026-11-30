@@ -151,7 +151,7 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
     EXPECT_NEAR(first.values[9], M_PIf / 2, 1e-6);
     EXPECT_NEAR(first.values[10], -M_PIf / 4, 1e-6);
     EXPECT_NEAR(first.values[11], M_PIf, 1e-6);
-    EXPECT_NEAR(first.values[12], 3409.0 * 100.0 * 2.0 * M_PIf / (60 * 7 * 1989.2923818869797), 1e-6);
+    EXPECT_NEAR(first.values[12], 3409.0 * 100.0 * 2.0 * M_PIf / (60 * 7 * 2020.4923623), 1e-6);
     EXPECT_FLOAT_EQ(first.values[13], 0.0f);
 
     advance(2000);

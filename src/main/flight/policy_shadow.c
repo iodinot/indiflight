@@ -34,6 +34,7 @@ static uint32_t referencePeakUs;
 static bool processed, recurrent, inputValid, outputValid, inferenceError;
 static uint32_t sequence, generation, lastRuntimeUs, peakRuntimeUs, outputCount, resetCount;
 static timeUs_t sampledAt;
+static uint32_t goalRevision;
 static float command[SPARRONE0_COMMAND_SIZE];
 
 static sparrone0PolicyWork_t work;
@@ -144,7 +145,7 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
         return false;
     }
     const bool checkingReference = referenceStep < ARRAYLEN(referenceObservation);
-    // Two reference inputs normally take two 10 ms periods on a cold high entry.
+    // Three reference inputs normally take three 10 ms periods on a cold high entry.
     const timeUs_t firstOutputDeadline = checkingReference ? 60000U : 20000U;
     if (obs->goalGeneration != entryGeneration || inferenceError
         || (!outputValid && (controlling || (timeUs_t)(now - requestedAt) >= firstOutputDeadline))) {
@@ -219,7 +220,7 @@ void policyShadowRun(timeUs_t now)
     const timeUs_t start = micros();
     bool success;
     if (!working) {
-        const bool contiguous = recurrent && obs->goalGeneration == generation
+        const bool contiguous = recurrent && obs->goalGeneration == generation && obs->goalRevision == goalRevision
             && (uint32_t)(obs->sequence - sequence) == 1
             && (timeUs_t)(obs->sampledAt - sampledAt) < 15000U;
         const bool usable = observationUsable(obs, now) && cmpTimeUs(now, obs->sampledAt) < 10000;
@@ -228,6 +229,7 @@ void policyShadowRun(timeUs_t now)
             sequence = obs->sequence;
             sampledAt = obs->sampledAt;
             generation = obs->goalGeneration;
+            goalRevision = obs->goalRevision;
             processed = true;
             inputValid = usable;
             outputValid = false;
@@ -254,6 +256,7 @@ void policyShadowRun(timeUs_t now)
     sequence = obs->sequence;
     sampledAt = obs->sampledAt;
     generation = obs->goalGeneration;
+    goalRevision = obs->goalRevision;
     processed = true;
     if (reference) {
         finishReference(success);

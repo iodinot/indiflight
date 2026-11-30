@@ -24,6 +24,7 @@ enum {
     POLICY_GOAL_LATCHED = 1 << 4,
     POLICY_RPM_VALID_1 = 1 << 5,
     POLICY_EKF_COASTING = 1 << 9,
+    POLICY_GOAL_OPERATOR = 1 << 10,
 };
 
 typedef struct policyTimestamp_s {
@@ -56,6 +57,7 @@ typedef struct policyObservation_s {
     uint32_t fusionAge;
     uint32_t gyroAge;
     uint32_t goalGeneration;
+    uint32_t goalRevision;
     uint32_t rpmAge[POLICY_OBSERVATION_MOTORS];
     float goalNed[3];
     float values[POLICY_OBSERVATION_WIDTH];
@@ -65,3 +67,4 @@ const policyObservation_t *policyObservationLatest(void);
 void policyObservationRelatchGoal(void);
 void policyObservationUpdate(timeUs_t loopTimeUs);
 bool policyObservationWrite(sbuf_t *out);
+bool policyObservationSetGoal(sbuf_t *in, sbuf_t *out);

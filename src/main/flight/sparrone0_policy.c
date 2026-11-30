@@ -1,134 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "sparrone0_policy.h"
-
 #include <math.h>
-#include <stddef.h>
 #include <string.h>
-
 #include "sparrone0_policy_weights.inc"
 
-enum { HEAD_SIZE = 32 };
+enum { VISION_SIZE = 48, GRU_SIZE = 64, POLICY_OFFSET = 48, HOVER_OFFSET = 112 };
 
-static float affineRow(const float *input, const float *weights, size_t count, float bias)
+static float affine(const float *x, const float *w, unsigned size, float bias)
 {
     float sum = 0.0f;
-    for (size_t i = 0; i < count; i++) {
-        sum += input[i] * weights[i];
+    for (unsigned i = 0; i < size; ++i) {
+        sum += x[i] * w[i];
     }
     return sum + bias;
 }
 
-static float leakyRelu(float value)
+static float sigmoid(float x)
 {
-    return value < 0.0f ? 0.05f * value : value;
+    const float e = expf(-fabsf(x));
+    return (x >= 0.0f ? 1.0f : e) / (1.0f + e);
 }
 
-static float sigmoid(float value)
+static float leaky(float x) { return x < 0 ? .05f * x : x; }
+static float silu(float x) { return x * sigmoid(x); }
+
+static float norm3(const float *v)
 {
-    const float scale = expf(-fabsf(value));
-    return (value >= 0.0f ? 1.0f : scale) / (1.0f + scale);
+    return sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
 }
 
 void sparrone0PolicyReset(sparrone0PolicyState_t *state)
 {
-    memset(state->hidden, 0, sizeof(state->hidden));
+    memset(state, 0, sizeof(*state));
 }
 
-bool sparrone0PolicyProject(const sparrone0PolicyState_t *state,
-    const float observation[SPARRONE0_OBSERVATION_SIZE], sparrone0PolicyWork_t *work)
+bool sparrone0PolicyProject(const sparrone0PolicyState_t *state, const float obs[16], sparrone0PolicyWork_t *work)
 {
-    float centered[SPARRONE0_OBSERVATION_SIZE];
-    for (unsigned i = 0; i < SPARRONE0_OBSERVATION_SIZE; i++) {
-        if (!isfinite(observation[i])) {
-            return false;
-        }
-        centered[i] = observation[i] - policyCenter[i];
+    const float speedCap = 0.90f;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (!isfinite(obs[i])) return false;
     }
-
-    float *features = work->features;
-    for (unsigned i = 0; i < SPARRONE0_HIDDEN_SIZE; i++) {
-        features[i] = leakyRelu(affineRow(centered, projectionWeight[i], SPARRONE0_OBSERVATION_SIZE,
-            projectionBias[i]));
-        if (!isfinite(features[i]) || !isfinite(state->hidden[i])) {
-            return false;
-        }
-    }
-
+    const float vertical = obs[0]*obs[6] + obs[1]*obs[7] + obs[2]*obs[8];
+    float horizontal[3];
+    for (unsigned i = 0; i < 3; ++i) horizontal[i] = obs[i] - vertical * obs[6+i];
+    const float divisor = fmaxf(1.0f, norm3(horizontal) / (speedCap * .48f));
+    const float clippedVertical = fminf(.30f, fmaxf(-.30f, vertical));
+    float hover[16], proprio[18];
+    memcpy(hover, obs, sizeof(hover));
+    memcpy(proprio, obs, sizeof(hover));
+    for (unsigned i = 0; i < 3; ++i) hover[i] = horizontal[i] / divisor + clippedVertical * obs[6+i];
+    hover[8] -= 1.0f;
+    for (unsigned i = 12; i < 16; ++i) hover[i] -= 1.0f;
+    for (unsigned i = 0; i < 6; ++i) proprio[i] /= 5.0f;
+    proprio[16] = speedCap / 5.0f;
+    proprio[17] = norm3(obs) / 5.0f;
+    for (unsigned i = 0; i < GRU_SIZE; ++i)
+        work->hoverFeatures[i] = leaky(affine(hover, hoverProjectionWeight[i], 16, hoverProjectionBias[i]));
+    for (unsigned i = 0; i < 48; ++i)
+        work->proprio[i] = silu(affine(proprio, proprioInputWeight[i], 18, proprioInputBias[i]));
+    // For n = tick - 2, fresh iff n >= 0 and (30*n) % 100 < 30.
+    const bool fresh = state->phase == 2 || state->phase == 6 || state->phase == 9;
+    memcpy(work->next, fresh ? zeroDepthEncoding : state->hidden, VISION_SIZE * sizeof(float));
     return true;
 }
 
-bool sparrone0PolicyGateSlice(const sparrone0PolicyState_t *state, sparrone0PolicyWork_t *work,
-    unsigned slice)
+// ONNX GRUCell stores reset, update, candidate rows in that order.
+static void gruRows(const float *x, unsigned width, const float *old, float *next,
+    const float wi[][width], const float *bi, const float wh[][GRU_SIZE], const float *bh, unsigned first)
 {
-    if (slice >= SPARRONE0_GATE_SLICES) {
+    for (unsigned i = first; i < first + 8; ++i) {
+        const unsigned update = i + GRU_SIZE, candidate = i + 2 * GRU_SIZE;
+        const float r = sigmoid(affine(x, wi[i], width, bi[i]) +
+                                affine(old, wh[i], GRU_SIZE, bh[i]));
+        const float z = sigmoid(affine(x, wi[update], width, bi[update]) +
+                                affine(old, wh[update], GRU_SIZE, bh[update]));
+        const float n = tanhf(affine(x, wi[candidate], width, bi[candidate]) +
+                              r * affine(old, wh[candidate], GRU_SIZE, bh[candidate]));
+        next[i] = n + z * (old[i] - n);
+    }
+}
+
+bool sparrone0PolicyGateSlice(const sparrone0PolicyState_t *state, sparrone0PolicyWork_t *w, unsigned slice)
+{
+    if (slice == 0) {
+        memcpy(w->residualFeatures, w->next, VISION_SIZE * sizeof(float));
+        for (unsigned i = 0; i < 48; ++i)
+            w->residualFeatures[48+i] = affine(w->proprio, proprioOutputWeight[i], 48, proprioOutputBias[i]);
+    } else if (slice <= 8) {
+        gruRows(w->hoverFeatures, 64, state->hidden+HOVER_OFFSET, w->next+HOVER_OFFSET,
+                hoverInputWeight, hoverInputBias, hoverHiddenWeight, hoverHiddenBias, 8*(slice-1));
+    } else if (slice <= 16) {
+        gruRows(w->residualFeatures, 96, state->hidden+POLICY_OFFSET, w->next+POLICY_OFFSET,
+                residualInputWeight, residualInputBias, residualHiddenWeight, residualHiddenBias, 8*(slice-9));
+    } else if (slice == 17) {
+        float head[32];
+        for (unsigned i = 0; i < 32; ++i)
+            head[i] = leaky(affine(w->next+HOVER_OFFSET, hoverHeadWeight[i], 64, hoverHeadBias[i]));
+        for (unsigned i = 0; i < 4; ++i) {
+            const float value = tanhf(affine(head, hoverOutputWeight[i], 32, hoverOutputBias[i]) + hoverTrim[i]);
+            w->hoverAction[i] = fmaxf(-.995f, fminf(.995f, value));
+        }
+    } else {
         return false;
     }
-    const float *features = work->features;
-    float *next = work->next;
-    const unsigned first = slice * SPARRONE0_HIDDEN_SIZE / SPARRONE0_GATE_SLICES;
-    const unsigned end = (slice + 1) * SPARRONE0_HIDDEN_SIZE / SPARRONE0_GATE_SLICES;
-    for (unsigned i = first; i < end; i++) {
-        const unsigned updateIndex = SPARRONE0_HIDDEN_SIZE + i;
-        const unsigned candidateIndex = 2 * SPARRONE0_HIDDEN_SIZE + i;
-        const float resetLogit = affineRow(features, inputWeight[i], SPARRONE0_HIDDEN_SIZE, inputBias[i])
-            + affineRow(state->hidden, recurrentWeight[i], SPARRONE0_HIDDEN_SIZE, recurrentBias[i]);
-        const float updateLogit = affineRow(features, inputWeight[updateIndex],
-            SPARRONE0_HIDDEN_SIZE, inputBias[updateIndex])
-            + affineRow(state->hidden, recurrentWeight[updateIndex],
-                SPARRONE0_HIDDEN_SIZE, recurrentBias[updateIndex]);
-        const float candidateInput = affineRow(features, inputWeight[candidateIndex],
-            SPARRONE0_HIDDEN_SIZE, inputBias[candidateIndex]);
-        const float candidateRecurrent = affineRow(state->hidden, recurrentWeight[candidateIndex],
-            SPARRONE0_HIDDEN_SIZE, recurrentBias[candidateIndex]);
-        if (!isfinite(resetLogit) || !isfinite(updateLogit)
-            || !isfinite(candidateInput) || !isfinite(candidateRecurrent)) {
-            return false;
-        }
-        const float reset = sigmoid(resetLogit);
-        const float update = sigmoid(updateLogit);
-        const float candidate = tanhf(candidateInput + reset * candidateRecurrent);
-        next[i] = candidate + (state->hidden[i] - candidate) * update;
-        if (!isfinite(next[i])) {
-            return false;
-        }
-    }
-
     return true;
 }
 
-bool sparrone0PolicyFinish(sparrone0PolicyState_t *state, const sparrone0PolicyWork_t *work,
-    float command[SPARRONE0_COMMAND_SIZE])
+bool sparrone0PolicyFinish(sparrone0PolicyState_t *state, const sparrone0PolicyWork_t *w, float command[4])
 {
-    float head[HEAD_SIZE];
-    for (unsigned i = 0; i < HEAD_SIZE; i++) {
-        head[i] = leakyRelu(affineRow(work->next, headWeight[i], SPARRONE0_HIDDEN_SIZE, headBias[i]));
+    for (unsigned i = 0; i < SPARRONE0_HIDDEN_SIZE; ++i) {
+        if (!isfinite(w->next[i])) return false;
     }
-
-    float output[SPARRONE0_COMMAND_SIZE];
-    for (unsigned i = 0; i < SPARRONE0_COMMAND_SIZE; i++) {
-        const float logit = affineRow(head, commandWeight[i], HEAD_SIZE, commandBias[i]) + trimLogit[i];
-        if (!isfinite(logit)) {
-            return false;
-        }
-        output[i] = 0.5f * (1.0f + tanhf(logit));
+    float head[32], output[4];
+    for (unsigned i = 0; i < 32; ++i)
+        head[i] = silu(affine(w->next+POLICY_OFFSET, residualHeadWeight[i], 64, residualHeadBias[i]));
+    for (unsigned i = 0; i < 4; ++i) {
+        const float delta = tanhf(.30f * tanhf(affine(head, residualOutputWeight[i], 32, residualOutputBias[i])));
+        const float base = w->hoverAction[i];
+        output[i] = .5f + (.5f * (base + delta)) / (1.0f + base * delta);
+        if (!isfinite(output[i]) || output[i] < 0 || output[i] > 1) return false;
     }
-
-    memcpy(state->hidden, work->next, sizeof(state->hidden));
+    memcpy(state->hidden, w->next, sizeof(w->next));
     memcpy(command, output, sizeof(output));
+    state->phase = (state->phase + 1) % 10;
     return true;
 }
 
-bool sparrone0PolicyStep(sparrone0PolicyState_t *state, const float observation[SPARRONE0_OBSERVATION_SIZE],
-    float command[SPARRONE0_COMMAND_SIZE])
+bool sparrone0PolicyStep(sparrone0PolicyState_t *state, const float observation[16], float command[4])
 {
     sparrone0PolicyWork_t work;
-    if (!sparrone0PolicyProject(state, observation, &work)) {
-        return false;
-    }
-    for (unsigned slice = 0; slice < SPARRONE0_GATE_SLICES; slice++) {
-        if (!sparrone0PolicyGateSlice(state, &work, slice)) {
-            return false;
-        }
-    }
+    if (!sparrone0PolicyProject(state, observation, &work)) return false;
+    for (unsigned i = 0; i < SPARRONE0_GATE_SLICES; ++i)
+        if (!sparrone0PolicyGateSlice(state, &work, i)) return false;
     return sparrone0PolicyFinish(state, &work, command);
 }
-
