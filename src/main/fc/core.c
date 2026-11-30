@@ -1575,8 +1575,11 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
         && !FLIGHT_MODE(FAILSAFE_MODE | GPS_RESCUE_MODE | CATAPULT_MODE | LEARNER_MODE)
         && !isLaunchControlActive() && !isFlipOverAfterCrashActive()
         && !featureIsEnabled(FEATURE_3D) && isMotorProtocolDshot() && getMotorCount() == 4;
-    const bool usePolicy = policyTakeoverMotors(micros(), ARMING_FLAG(ARMED) && liveRx,
-        IS_RC_MODE_ACTIVE(BOXNNCTL), permitted, mixerRuntime.motorOutputLow,
+    const bool policyRx = liveRx && rxRuntimeState.channelCount > AUX4;
+    const policySwitchMode_e policyMode = policyRx
+        ? policySwitchPosition(rcData[AUX4], IS_RC_MODE_ACTIVE(BOXNNCTL)) : POLICY_SWITCH_OFF;
+    const bool usePolicy = policyTakeoverMotors(micros(), ARMING_FLAG(ARMED) && policyRx,
+        policyMode, permitted, mixerRuntime.motorOutputLow,
         mixerRuntime.motorOutputHigh, motor_normalized, policyMotors);
     if (usePolicy != !!FLIGHT_MODE(NN_MODE)) {
         if (usePolicy) {

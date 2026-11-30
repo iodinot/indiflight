@@ -83,6 +83,8 @@ ekf_config_migration_unittest_SRC := \
 ekf_config_migration_unittest_INCLUDE_DIRS := $(TEST_DIR)/ekf_config_migration
 ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION= USE_LEGACY_PID_POSITION=
 
+policy_switch_unittest_SRC := $(USER_DIR)/flight/policy_shadow.c $(USER_DIR)/flight/sparrone0_policy.c $(USER_DIR)/common/streambuf.c
+
 policy_observation_unittest_SRC := \
         $(USER_DIR)/flight/policy_observation.c \
         $(USER_DIR)/drivers/dshot.c \

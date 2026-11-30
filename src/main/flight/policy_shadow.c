@@ -67,6 +67,7 @@ static void finishReference(bool success)
     }
 }
 
+static policySwitchMode_e switchMode;
 static bool switchReady, requested, controlling;
 static timeUs_t requestedAt, appliedAt;
 static uint32_t entrySequence, entryGeneration;
@@ -86,12 +87,33 @@ static void endTakeover(void)
     resetRecurrent();
 }
 
-bool policyTakeoverMotors(timeUs_t now, bool armed, bool selected, bool permitted,
+policySwitchMode_e policySwitchPosition(float aux4, bool highRangeActive)
+{
+    if (aux4 >= 1300 && aux4 < 1700) {
+        return POLICY_SWITCH_SHADOW;
+    }
+    if (aux4 >= 1700 && aux4 <= 2100 && highRangeActive) {
+        return POLICY_SWITCH_CONTROL;
+    }
+    return POLICY_SWITCH_OFF;
+}
+
+bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, bool permitted,
     float motorLow, float motorHigh, const float previous[4], float output[4])
 {
     const policyObservation_t *obs = policyObservationLatest();
-    if (!armed || !selected) {
-        switchReady = armed && !selected;
+    if (mode != switchMode) {
+        // Drop any old output and unfinished work before changing its destination.
+        endTakeover();
+        switchMode = mode;
+        if (mode == POLICY_SWITCH_SHADOW) {
+            inferenceError = false;
+            entrySequence = obs ? obs->sequence : 0;
+            policyObservationRelatchGoal();
+        }
+    }
+    if (!armed || mode != POLICY_SWITCH_CONTROL) {
+        switchReady = armed && mode != POLICY_SWITCH_CONTROL;
         if (requested) {
             endTakeover();
         }
@@ -101,7 +123,7 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, bool selected, bool permitte
     switchReady = false;
     if (!permitted || !isfinite(motorLow) || !isfinite(motorHigh)
         || motorLow < 48 || motorHigh > 2047 || motorHigh <= motorLow
-        || referenceStep != ARRAYLEN(referenceObservation) || referenceFailed
+        || referenceFailed
         || !observationUsable(obs, now)) {
         if (requested) {
             endTakeover();
@@ -110,7 +132,7 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, bool selected, bool permitte
     }
     if (rising) {
         endTakeover();
-        sparrone0PolicyReset(&model);
+        // endTakeover clears live GRU history. Preserve an unfinished reference sequence.
         inferenceError = false;
         requested = true;
         requestedAt = now;
@@ -121,8 +143,11 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, bool selected, bool permitte
     if (!requested) {
         return false;
     }
+    const bool checkingReference = referenceStep < ARRAYLEN(referenceObservation);
+    // Two reference inputs normally take two 10 ms periods on a cold high entry.
+    const timeUs_t firstOutputDeadline = checkingReference ? 60000U : 20000U;
     if (obs->goalGeneration != entryGeneration || inferenceError
-        || (!outputValid && (controlling || (timeUs_t)(now - requestedAt) >= 20000U))) {
+        || (!outputValid && (controlling || (timeUs_t)(now - requestedAt) >= firstOutputDeadline))) {
         endTakeover();
         return false;
     }
@@ -161,9 +186,11 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, bool selected, bool permitte
 static bool shouldCompute(const policyObservation_t *obs)
 {
     if (referenceStep < ARRAYLEN(referenceObservation)) {
-        return !ARMING_FLAG(ARMED);
+        return switchMode == POLICY_SWITCH_SHADOW ||
+            (switchMode == POLICY_SWITCH_CONTROL && (!ARMING_FLAG(ARMED) || requested));
     }
-    return requested && ARMING_FLAG(ARMED) && obs->sequence != entrySequence;
+    return !referenceFailed && obs->sequence != entrySequence
+        && (switchMode == POLICY_SWITCH_SHADOW || (requested && ARMING_FLAG(ARMED)));
 }
 
 bool policyShadowCheck(timeUs_t now, timeDelta_t sinceLastRun)
@@ -195,14 +222,9 @@ void policyShadowRun(timeUs_t now)
         const bool contiguous = recurrent && obs->goalGeneration == generation
             && (uint32_t)(obs->sequence - sequence) == 1
             && (timeUs_t)(obs->sampledAt - sampledAt) < 15000U;
-        const bool usable = obs->motorCount == SPARRONE0_COMMAND_SIZE
-            && (obs->flags & SHADOW_REQUIRED_INPUTS) == SHADOW_REQUIRED_INPUTS
-            && cmpTimeUs(now, obs->sampledAt) < 10000;
-        if (!reference && (!usable || (!contiguous && recurrent))) {
+        const bool usable = observationUsable(obs, now) && cmpTimeUs(now, obs->sampledAt) < 10000;
+        if (!reference && (!usable || (recurrent && !contiguous))) {
             endTakeover();
-            return;
-        }
-        if (!reference && (!usable || referenceFailed)) {
             sequence = obs->sequence;
             sampledAt = obs->sampledAt;
             generation = obs->goalGeneration;
@@ -235,6 +257,9 @@ void policyShadowRun(timeUs_t now)
     processed = true;
     if (reference) {
         finishReference(success);
+        if (requested && referenceStep == ARRAYLEN(referenceObservation)) {
+            requestedAt = micros();
+        }
         return;
     }
     inputValid = true;
@@ -264,7 +289,8 @@ bool policyShadowWrite(sbuf_t *out)
     }
     const bool referenceDone = referenceStep == ARRAYLEN(referenceObservation);
     const bool armed = ARMING_FLAG(ARMED);
-    const bool fresh = processed && requested && armed && (timeUs_t)(micros() - sampledAt) < 20000;
+    const bool reporting = switchMode == POLICY_SWITCH_SHADOW || (requested && armed);
+    const bool fresh = processed && reporting && (timeUs_t)(micros() - sampledAt) < 20000;
     const bool valid = fresh && outputValid;
     const uint8_t flags = (referenceDone ? SHADOW_REFERENCE_DONE : 0)
         | (referenceDone && !referenceFailed ? SHADOW_REFERENCE_PASS : 0)
