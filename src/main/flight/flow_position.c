@@ -26,7 +26,76 @@ static uint32_t estimateTimeUs, lastQualifiedUs;
 #define ACCEL_NOISE_PSD 2.25f
 static uint32_t bootTimeUs;
 #define EXTERNAL_STARTUP_US 90000000u
-static float originHeight, previousHeight, previousRollRate, previousPitchRate;
+static float originHeight, previousHeight;
+
+// Calibration against Goku placed the centre of a nominal 10 ms optical
+// integration 10 ms before receipt. Store rates on the FC clock; each packet
+// provides its own interval, but has no exposure timestamp.
+#define FLOW_END_LAG_US 5000u
+#define RATE_HISTORY_SIZE 32
+#define MAX_RATE_GAP_US 12000u
+typedef struct { uint32_t time; float p, q; } flowRateSample_t;
+static flowRateSample_t rates[RATE_HISTORY_SIZE];
+static unsigned rateHead, rateCount;
+
+static void recordRate(uint32_t now, float p, float q)
+{
+    if (!isfinite(p) || !isfinite(q)) {
+        rateCount = 0;
+        return;
+    }
+    if (rateCount && rates[rateHead].time == now) {
+        return;
+    }
+    if (rateCount && now - rates[rateHead].time > MAX_RATE_GAP_US) {
+        rateCount = 0;
+    }
+    rateHead = (rateHead + 1u) % RATE_HISTORY_SIZE;
+    rates[rateHead] = (flowRateSample_t){now, p, q};
+    if (rateCount < RATE_HISTORY_SIZE) {
+        ++rateCount;
+    }
+}
+
+// Integrate the linearly interpolated gyro over exactly the delayed optical
+// window. The rate span estimates sensitivity to uncertainty in its timing.
+static bool opticalWindowRates(uint32_t now, const mtf01pSample_t *flow,
+    float *meanP, float *meanQ, float *rateSpanSquared)
+{
+    const uint32_t endAge = now - flow->receivedAtUs + FLOW_END_LAG_US;
+    const uint32_t startAge = endAge + flow->intervalUs;
+    float integralP = 0.f, integralQ = 0.f;
+    float minP = INFINITY, maxP = -INFINITY, minQ = INFINITY, maxQ = -INFINITY;
+    unsigned i = rateHead;
+    for (unsigned n = 1; n < rateCount; ++n) {
+        const flowRateSample_t newer = rates[i];
+        i = (i + RATE_HISTORY_SIZE - 1u) % RATE_HISTORY_SIZE;
+        const flowRateSample_t older = rates[i];
+        const uint32_t a = now - newer.time, b = now - older.time;
+        if (a >= startAge) {
+            break;
+        }
+        if (b <= endAge) {
+            continue;
+        }
+        const uint32_t lo = a > endAge ? a : endAge;
+        const uint32_t hi = b < startAge ? b : startAge;
+        const float u = (float)(lo-a)/(b-a), v = (float)(hi-a)/(b-a);
+        const float p0 = newer.p + u*(older.p-newer.p), p1 = newer.p + v*(older.p-newer.p);
+        const float q0 = newer.q + u*(older.q-newer.q), q1 = newer.q + v*(older.q-newer.q);
+        integralP += .5f*(p0+p1)*(hi-lo);
+        integralQ += .5f*(q0+q1)*(hi-lo);
+        minP = fminf(minP, fminf(p0,p1)); maxP = fmaxf(maxP, fmaxf(p0,p1));
+        minQ = fminf(minQ, fminf(q0,q1)); maxQ = fmaxf(maxQ, fmaxf(q0,q1));
+        if (b >= startAge) {
+            *meanP = integralP / flow->intervalUs;
+            *meanQ = integralQ / flow->intervalUs;
+            *rateSpanSquared = sq(maxP-minP) + sq(maxQ-minQ);
+            return true;
+        }
+    }
+    return false;
+}
 
 void flowPositionInit(uint32_t now)
 {
@@ -37,7 +106,7 @@ void flowPositionInit(uint32_t now)
     for (unsigned i = 0; i < 3; ++i) {
         cov[i] = (axisCovariance_t){ .pp = HEIGHT_VAR, .vv = 1.f };
     }
-    warmupUs = 0;
+    warmupUs = rateHead = rateCount = 0;
 }
 
 const flowPosition_t *flowPositionGet(void)
@@ -69,17 +138,17 @@ static void predict(const fp_vector_t *accel, float dt)
     }
 }
 
-static void correctVelocity(unsigned axis, float measured)
+static void correctVelocity(unsigned axis, float measured, float measurementVar)
 {
     axisCovariance_t *c = &cov[axis];
-    const float variance = c->vv + FLOW_VELOCITY_VAR;
+    const float variance = c->vv + measurementVar;
     const float kp = c->pv / variance, kv = c->vv / variance;
     const float innovation = measured - state.vel.A[axis];
     state.pos.A[axis] += kp * innovation;
     state.vel.A[axis] += kv * innovation;
     c->pp = fmaxf(0.f, c->pp - kp * c->pv);
-    c->pv *= FLOW_VELOCITY_VAR / variance;
-    c->vv *= FLOW_VELOCITY_VAR / variance;
+    c->pv *= measurementVar / variance;
+    c->vv *= measurementVar / variance;
 }
 
 static void correctHeight(float z)
@@ -140,6 +209,7 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     if (state.source != FLOW_BOOT_FLOW && !(state.source == FLOW_BOOT_WAIT && windowExpired)) {
         return;
     }
+    recordRate(now, rollRate, pitchRate);
     const uint32_t elapsedUs = now - estimateTimeUs;
     estimateTimeUs = now;
     const bool imuReady = attitudeReady && isfinite(accelNed->V.X) &&
@@ -181,10 +251,17 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const float height = range * down;
     const uint32_t elapsed = flow->receivedAtUs - previousUs;
     const bool continuous = warming && adjacent && elapsed == flow->intervalUs;
-    // Calibrated at Sparrone0's IMU against Goku, using raw per-frame counts
-    // and FRD angular rate in rad/s. Use the preceding rate for the flow latency.
-    const float p = continuous ? previousRollRate : rollRate;
-    const float q = continuous ? previousPitchRate : pitchRate;
+    const float lastHeight = previousHeight;
+    previousHeight = height;
+    previousUs = flow->receivedAtUs;
+    warming = true;
+    float p, q, spanSquared;
+    if (!continuous || !opticalWindowRates(now, flow, &p, &q, &spanSquared)) {
+        if (!state.valid) {
+            warmupUs = 0;
+        }
+        return;
+    }
     const float dt = flow->intervalUs * 1e-6f;
     const float fx = flow->value[0] / dt - (545.68f*p - 17.40f*q);
     const float fy = flow->value[1] / dt - (6.04f*p + 497.58f*q);
@@ -193,35 +270,38 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     if (!(forward*forward + right*right <= sq(MAX_TRANSLATION_RATE*range))) {
         return;
     }
-    if (!continuous) {
-        // Prime timing for an adjacent pair. An isolated frame supplies no new velocity.
-        previousUs = flow->receivedAtUs;
-        previousHeight = height;
-        previousRollRate = rollRate;
-        previousPitchRate = pitchRate;
-        warming = true;
-        if (!state.valid) {
-            warmupUs = 0;
-        }
-        return;
-    }
-    const float vz = (previousHeight - height) / dt;
+    const float vz = (lastHeight - height) / dt;
     const float bodyDown = (vz - r->m[2][0]*forward - r->m[2][1]*right) / down;
     float measured[2];
     for (unsigned i = 0; i < 2; ++i) {
         measured[i] = r->m[i][0]*forward + r->m[i][1]*right + r->m[i][2]*bodyDown;
     }
-    // While coasting, require recovered observations to agree with the inertial track.
+    // Timing uncertainty during rotation grows into metric velocity uncertainty
+    // in proportion to slant range. Half the observed rate span corresponds
+    // to half a frame of timing uncertainty under locally linear rates.
+    const float rotationVar = .25f * range * range * spanSquared;
+    const float measurementVar = FLOW_VELOCITY_VAR + rotationVar;
+    // An uncertain observation must not establish a new local origin/velocity.
+    if (!qualified && rotationVar > sq(.5f)) {
+        warmupUs = 0;
+        return;
+    }
+    // Use the nominal noise for rejection. Increasing the update variance
+    // during rotation must not also excuse an arbitrary velocity innovation.
+    if (propagating) {
+        float nis = 0.f;
+        for (unsigned i = 0; i < 2; ++i) {
+            nis += sq(measured[i] - state.vel.A[i]) / (cov[i].vv + FLOW_VELOCITY_VAR);
+        }
+        if (!(nis <= 25.f)) {
+            warmupUs = 0;
+            return;
+        }
+    }
     if (qualified && !state.valid) {
         const float dz = originHeight - height - state.pos.V.Z;
         if (dz*dz > 25.f * (cov[2].pp + HEIGHT_VAR)) {
             return;
-        }
-        for (unsigned i = 0; i < 2; ++i) {
-            const float dv = measured[i] - state.vel.A[i];
-            if (dv*dv > 25.f * (cov[i].vv + FLOW_VELOCITY_VAR)) {
-                return;
-            }
         }
     }
     if (!originSet) {
@@ -243,15 +323,12 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     }
     correctHeight(originHeight - height);
     for (unsigned i = 0; i < 2; ++i) {
-        correctVelocity(i, measured[i]);
+        correctVelocity(i, measured[i], measurementVar);
     }
     if (warmupUs < WARMUP_US) {
         warmupUs += flow->intervalUs;
     }
-    state.lastGoodUs = previousUs = flow->receivedAtUs;
-    previousHeight = height;
-    previousRollRate = rollRate;
-    previousPitchRate = pitchRate;
+    state.lastGoodUs = flow->receivedAtUs;
     state.valid = warmupUs >= (qualified ? REACQUIRE_US : WARMUP_US);
     if (state.valid) {
         qualified = true;
