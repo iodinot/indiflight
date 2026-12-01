@@ -23,5 +23,6 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const mtf01pStatus_t *sensor, uint8_t flags, const fp_rotationMatrix_t *bodyToLocal,
     float rollRate, float pitchRate, const fp_vector_t *accelNed);
 const flowPosition_t *flowPositionGet(void);
+bool flowPositionHeightFresh(uint32_t now);
 bool flowPositionFresh(uint32_t now);
 bool flowPositionUsable(uint32_t now);

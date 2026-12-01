@@ -29,7 +29,9 @@ static uint32_t estimateTimeUs, lastQualifiedUs;
 #define ACCEL_NOISE_PSD 2.25f
 static uint32_t bootTimeUs;
 #define EXTERNAL_STARTUP_US 90000000u
-static float originHeight, previousHeight;
+static float originHeight;
+static bool heightTracking, rangeQualified, rangeSeen;
+static uint32_t lastRangeUs, seenRangeUs, rangeStartUs;
 
 // Calibration against Goku placed the centre of a nominal 10 ms optical
 // integration 10 ms before receipt. Store rates on the FC clock; each packet
@@ -115,7 +117,8 @@ void flowPositionInit(uint32_t now)
 {
     state = (flowPosition_t){0};
     haveFrame = warming = windowExpired = false;
-    originSet = propagating = qualified = false;
+    originSet = propagating = qualified = heightTracking = false;
+    rangeQualified = rangeSeen = false;
     estimateTimeUs = lastQualifiedUs = bootTimeUs = now;
     for (unsigned i = 0; i < 3; ++i) {
         cov[i] = (axisCovariance_t){ .pp = HEIGHT_VAR, .vv = 1.f };
@@ -126,6 +129,11 @@ void flowPositionInit(uint32_t now)
 const flowPosition_t *flowPositionGet(void)
 {
     return &state;
+}
+
+bool flowPositionHeightFresh(uint32_t now)
+{
+    return state.source == FLOW_BOOT_FLOW && heightTracking && rangeQualified && now - lastRangeUs <= MAX_AGE_US;
 }
 
 bool flowPositionFresh(uint32_t now)
@@ -139,17 +147,15 @@ bool flowPositionUsable(uint32_t now)
         (uint32_t)(now - lastQualifiedUs) <= MAX_COAST_US;
 }
 
-static void predict(const fp_vector_t *accel, float dt)
+static void predictAxis(unsigned i, float accel, float dt)
 {
     const float dt2 = dt * dt;
-    for (unsigned i = 0; i < 3; i++) {
-        axisCovariance_t *c = &cov[i];
-        state.pos.A[i] += state.vel.A[i] * dt + .5f * accel->A[i] * dt2;
-        state.vel.A[i] += accel->A[i] * dt;
-        c->pp += 2.f * dt * c->pv + dt2 * c->vv + ACCEL_NOISE_PSD * dt2 * dt / 3.f;
-        c->pv += dt * c->vv + .5f * ACCEL_NOISE_PSD * dt2;
-        c->vv += ACCEL_NOISE_PSD * dt;
-    }
+    axisCovariance_t *c = &cov[i];
+    state.pos.A[i] += state.vel.A[i] * dt + .5f * accel * dt2;
+    state.vel.A[i] += accel * dt;
+    c->pp += 2.f * dt * c->pv + dt2 * c->vv + ACCEL_NOISE_PSD * dt2 * dt / 3.f;
+    c->pv += dt * c->vv + .5f * ACCEL_NOISE_PSD * dt2;
+    c->vv += ACCEL_NOISE_PSD * dt;
 }
 
 static void correctVelocity(unsigned axis, float measured, float measurementVar)
@@ -176,6 +182,39 @@ static void correctHeight(float z)
     c->vv = fmaxf(0.f, c->vv - kv * c->pv);
     c->pv *= HEIGHT_VAR / variance;
     c->pp *= HEIGHT_VAR / variance;
+}
+
+// Accept a range packet once, independently of the optical frame cadence.
+// After an unobservable gap a new datum can re-seed Z in the original local frame.
+static bool updateRange(uint32_t stamp, float height)
+{
+    if (rangeSeen && seenRangeUs == stamp) {
+        return heightTracking && lastRangeUs == stamp;
+    }
+    rangeSeen = true;
+    seenRangeUs = stamp;
+    if (!heightTracking) {
+        state.pos.V.Z = originHeight - height;
+        state.vel.V.Z = 0.f;
+        cov[2] = (axisCovariance_t){ .pp = HEIGHT_VAR, .vv = 1.f };
+        heightTracking = true;
+        rangeStartUs = stamp;
+    } else {
+        const float z = originHeight - height;
+        if (sq(z - state.pos.V.Z) > 25.f * (cov[2].pp + HEIGHT_VAR)) {
+            return false;
+        }
+        correctHeight(z);
+    }
+    if (stamp - lastRangeUs > MAX_AGE_US) {
+        rangeStartUs = stamp;
+        rangeQualified = false;
+    }
+    if (stamp - rangeStartUs >= WARMUP_US) {
+        rangeQualified = true;
+    }
+    lastRangeUs = stamp;
+    return true;
 }
 
 static void finishStartupWindow(uint32_t now)
@@ -235,9 +274,23 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         state.valid = warming = false;
         warmupUs = 0;
     }
+    const float dtImu = elapsedUs * 1e-6f;
     if (propagating) {
-        predict(accelNed, elapsedUs * 1e-6f);
+        predictAxis(0, accelNed->V.X, dtImu);
+        predictAxis(1, accelNed->V.Y, dtImu);
     }
+    if (!imuReady || elapsedUs > MAX_AGE_US || now - lastRangeUs > MAX_COAST_US) {
+        heightTracking = rangeQualified = false;
+    }
+    if (heightTracking) {
+        predictAxis(2, accelNed->V.Z, dtImu);
+    }
+    const float down = r->m[2][2];
+    const float range = sensor->range.value[0] * .001f;
+    const float height = range * down;
+    const bool rangeUsable = imuReady && (flags & MTF01P_RANGE_VALID) && sensor->range.quality
+        && now - sensor->range.receivedAtUs <= MAX_AGE_US && down >= MIN_COS_TILT && down <= 1.0001f;
+    const bool rangeAccepted = rangeUsable && (!originSet || updateRange(sensor->range.receivedAtUs, height));
     if (now - previousUs > MAX_AGE_US) {
         warming = false;
     }
@@ -252,21 +305,14 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const bool adjacent = haveFrame && (uint32_t)(flow->frames - lastFrame) == 1u;
     haveFrame = true;
     lastFrame = flow->frames;
-    const float down = r->m[2][2];
-    const uint8_t needed = MTF01P_RANGE_VALID | MTF01P_FLOW_FRESH | MTF01P_FLOW_INTERVAL_OK
+    const uint8_t needed = MTF01P_FLOW_FRESH | MTF01P_FLOW_INTERVAL_OK
         | MTF01P_FLOW_QUALITY_OK | MTF01P_FLOW_RANGE_OK;
-    if (!imuReady || (flags & needed) != needed || !sensor->range.quality
-        || now - sensor->range.receivedAtUs > MAX_AGE_US || now - flow->receivedAtUs > MAX_AGE_US
-        || flow->intervalUs < 4000 || flow->intervalUs > 25000 || !(down >= MIN_COS_TILT)
-        || !isfinite(rollRate) || !isfinite(pitchRate)) {
+    if (!rangeAccepted || (flags & needed) != needed || now - flow->receivedAtUs > MAX_AGE_US
+        || flow->intervalUs < 4000 || flow->intervalUs > 25000 || !isfinite(rollRate) || !isfinite(pitchRate)) {
         return;
     }
-    const float range = sensor->range.value[0] * .001f;
-    const float height = range * down;
     const uint32_t elapsed = flow->receivedAtUs - previousUs;
     const bool continuous = warming && adjacent && elapsed == flow->intervalUs;
-    const float lastHeight = previousHeight;
-    previousHeight = height;
     previousUs = flow->receivedAtUs;
     warming = true;
     float p, q, spanSquared;
@@ -284,7 +330,8 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     if (!(forward*forward + right*right <= sq(MAX_TRANSLATION_RATE*range))) {
         return;
     }
-    const float vz = (lastHeight - height) / dt;
+    // Range and optical packets are asynchronous. Z velocity is already in local NED.
+    const float vz = heightTracking ? state.vel.V.Z : 0.f;
     const float bodyDown = (vz - r->m[2][0]*forward - r->m[2][1]*right) / down;
     float measured[2];
     for (unsigned i = 0; i < 2; ++i) {
@@ -313,31 +360,23 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
             return;
         }
     }
-    if (qualified && !state.valid) {
-        const float dz = originHeight - height - state.pos.V.Z;
-        if (dz*dz > 25.f * (cov[2].pp + HEIGHT_VAR)) {
-            return;
-        }
-    }
     if (!originSet) {
         originHeight = height;
         originSet = true;
+        updateRange(sensor->range.receivedAtUs, height);
     }
     const bool continuing = propagating;
     if (!propagating) {
         ++state.generation;  // Motion during an unbridged gap is unobservable.
         // There is no horizontal position observation after an unbridged gap.
         // Restart the velocity prior at rest with high uncertainty, retaining XY.
-        for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned i = 0; i < 2; ++i) {
             state.vel.A[i] = 0.f;
             cov[i].pv = 0.f;
             cov[i].vv = 1.f;
         }
-        state.pos.V.Z = originHeight - height;
-        cov[2].pp = HEIGHT_VAR;
         propagating = true;
     }
-    correctHeight(originHeight - height);
     float updateVar = measurementVar;
     if (continuing && rotationVar > FLOW_VELOCITY_VAR) {
         // Both horizontal axes use the same effective observation variance.

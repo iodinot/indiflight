@@ -56,7 +56,10 @@ TEST_F(FlowPosition, BodyAxesAndNoDoubleIntegration) {
 }
 TEST_F(FlowPosition, HeadingRotatesBodyVelocityAndHeightIsDown) {
     r.m[0][0]=r.m[1][1]=0.f; r.m[0][1]=-1.f; r.m[1][0]=1.f;
-    warm(); sensor.range.value[0]=700;
+    warm();
+    // Climb to 0.7 m before the horizontal leg; the range innovation gate
+    // treats the old 0.2 m instantaneous jump as a suspect measurement.
+    for (int i = 1; i <= 20; ++i) { sensor.range.value[0] = 500 + 10*i; step(); }
     for (int i=0;i<50;i++) step(0,5);
     const auto *s=flowPositionGet();
     EXPECT_GT(s->pos.V.Y,.34f);
@@ -251,4 +254,65 @@ TEST_F(FlowPosition, InconsistentXyEventuallyExpiresEvenWithFreshPackets) {
     EXPECT_TRUE(flowPositionFresh(now));
     EXPECT_NEAR(flowPositionGet()->vel.V.Y,0.f,.02f);
 }
+TEST_F(FlowPosition, RangeTracksClimbWhileFlowIsRejectedOrMissing) {
+    warm();
+    const uint32_t lastXY = flowPositionGet()->lastGoodUs;
+    for (int i = 1; i <= 100; ++i) {
+        now += 10000;
+        sensor.range.value[0] = 500 + 3 * i;
+        sensor.range.receivedAtUs = now;
+        ++sensor.range.frames;
+        if (i <= 12) {
+            sensor.flow.receivedAtUs = now;
+            ++sensor.flow.frames;
+            sensor.flow.value[0] = i % 2 ? 29 : -29;
+        }
+        update(i <= 12 ? 63 : (MTF01P_RANGE_FRESH | MTF01P_RANGE_VALID));
+    }
+    EXPECT_TRUE(flowPositionHeightFresh(now));
+    EXPECT_EQ(lastXY, flowPositionGet()->lastGoodUs);
+    EXPECT_FALSE(flowPositionUsable(now));
+    EXPECT_NEAR(-.30f, flowPositionGet()->pos.V.Z, .015f);
+    EXPECT_NEAR(-.30f, flowPositionGet()->vel.V.Z, .03f);
+}
+
+TEST_F(FlowPosition, RepeatedRejectedOrStaleRangeCannotQualifyHeight) {
+    warm();
+    ASSERT_TRUE(flowPositionHeightFresh(now));
+    const uint32_t first = sensor.range.receivedAtUs;
+    for (int i = 0; i < 7; ++i) {
+        now += 10000;
+        ++sensor.flow.frames;
+        sensor.flow.receivedAtUs = now;
+        update();
+    }
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+    EXPECT_EQ(first, sensor.range.receivedAtUs);
+    sensor.range.value[0] = 2200;
+    for (int i = 0; i < 10; ++i) step();
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+    EXPECT_NEAR(0.f, flowPositionGet()->pos.V.Z, .001f);
+    sensor.range.value[0] = 500;
+    step();
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+    warm();
+    EXPECT_TRUE(flowPositionHeightFresh(now));
+    accel.V.Z = NAN;
+    step();
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+}
+
+TEST_F(FlowPosition, BadQualityOrTiltCannotKeepHeightFreshWithoutFlow) {
+    warm();
+    sensor.range.quality = 0;
+    for (int i = 0; i < 6; ++i) step();
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+    sensor.range.quality = 255;
+    warm();
+    ASSERT_TRUE(flowPositionHeightFresh(now));
+    r.m[2][2] = .5f;
+    for (int i = 0; i < 6; ++i) step();
+    EXPECT_FALSE(flowPositionHeightFresh(now));
+}
+
 }

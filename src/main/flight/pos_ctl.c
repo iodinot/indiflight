@@ -146,15 +146,17 @@ static bool posCtlLocalEstimateUsable(timeDelta_t poseAge)
         && extPosState != EXT_POS_NO_SIGNAL && poseAge >= 0 && poseAge < EXT_POS_TIMEOUT_US;
 }
 
-static void updateLocalPositionSticks(timeUs_t current, bool canCapture,
+static void updateLocalPositionSticks(timeUs_t current, bool canCapture, bool heightOnly,
     positionStickAxis_t *horizontal, positionStickAxis_t *vertical,
     pos_setpoint_ned_t *target, bool *useVelocityXY, bool *useVelocityZ)
 {
     target->vel = (fp_vector_t){0};
     if (rxIsReceivingSignal() && !failsafeIsActive()) {
-        const float yaw = getYawWithoutSingularity();
-        positionStickHorizontalVelocity(getRcDeflection(ROLL), getRcDeflection(PITCH),
-            cos_approx(yaw), sin_approx(yaw), posRuntime.horz_max_v, &target->vel.V.X, &target->vel.V.Y);
+        if (!heightOnly) {
+            const float yaw = getYawWithoutSingularity();
+            positionStickHorizontalVelocity(getRcDeflection(ROLL), getRcDeflection(PITCH),
+                cos_approx(yaw), sin_approx(yaw), posRuntime.horz_max_v, &target->vel.V.X, &target->vel.V.Y);
+        }
         target->vel.V.Z = positionStickVerticalVelocity(rcData[THROTTLE], rxConfig()->midrc,
             PWM_RANGE_MIN, PWM_RANGE_MAX, posRuntime.vert_max_v_up, posRuntime.vert_max_v_down);
     }
@@ -199,12 +201,13 @@ bool posCtlHasLocalHoldCommand(void)
 }
 #endif
 
-static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ);
+static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ, bool heightOnly);
 
 void updatePosCtl(timeUs_t current) {
     timeDelta_t timeInDeadreckoning = cmpTimeUs(current, extLatestMsgTime);
 
     bool forceFallback = false;
+    bool heightOnly = false;
     bool useVelocityXY = false;
     bool useVelocityZ = false;
 #if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
@@ -214,8 +217,10 @@ void updatePosCtl(timeUs_t current) {
     static positionStickAxis_t verticalStick;
     const bool selected = FLIGHT_MODE(POSITION_MODE);
     const bool armed = ARMING_FLAG(ARMED);
+    bool haveHeight = false;
     bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
 #ifdef USE_FLOW_COLD_START
+    haveHeight = flowPositionHeightFresh(current) && rxIsReceivingSignal() && !failsafeIsActive();
     const bool usingLocalFlow = flowPositionUsable(current);
     if (usingLocalFlow && selected) {
         timeInDeadreckoning = cmpTimeUs(current, flowPositionGet()->lastGoodUs);
@@ -229,7 +234,8 @@ void updatePosCtl(timeUs_t current) {
         && (!usingLocalFlow || flowPositionFresh(current))
 #endif
         ;
-    const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix);
+    const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix, haveHeight);
+    heightOnly = hold == POSITION_HOLD_KEEP_HEIGHT;
 #ifdef USE_LEGACY_PID_POSITION
     if (!selected || !armed) {
         localHoldCommand = false;
@@ -247,8 +253,8 @@ void updatePosCtl(timeUs_t current) {
         verticalStick = (positionStickAxis_t){0};
         resetIterms();
     }
-    if (hold == POSITION_HOLD_CAPTURE || hold == POSITION_HOLD_KEEP) {
-        updateLocalPositionSticks(current, canCapture, &horizontalStick, &verticalStick,
+    if (hold == POSITION_HOLD_CAPTURE || hold == POSITION_HOLD_KEEP || heightOnly) {
+        updateLocalPositionSticks(current, canCapture || heightOnly, heightOnly, &horizontalStick, &verticalStick,
             &localTarget, &useVelocityXY, &useVelocityZ);
         posSpNed = localTarget;
         posSetpointState = EXT_POS_STILL_VALID;
@@ -263,7 +269,11 @@ void updatePosCtl(timeUs_t current) {
     }
 #endif
 
-    if (forceFallback || (posSetpointState == EXT_POS_NO_SIGNAL)
+    if (heightOnly) {
+        posSpNed.trackPsi = false;
+        rateSpBodyFromPos = (fp_vector_t){0};
+        posGetAccSpNed(current, false, useVelocityZ, true);
+    } else if (forceFallback || (posSetpointState == EXT_POS_NO_SIGNAL)
         || (timeInDeadreckoning > DEADRECKONING_TIMEOUT_DESCEND_SLOWLY_US)) {
         // panic and level craft in slight downwards motion
         accSpNedFromPos.V.X = 0.f;
@@ -289,7 +299,7 @@ void updatePosCtl(timeUs_t current) {
             posSpNed.pos = posEstNed; // hold position
             posSetpointState = EXT_POS_NEW_MESSAGE;
 
-            posGetAccSpNed(current, false, false);
+            posGetAccSpNed(current, false, false, false);
             rateSpBodyFromPos.V.X = 0; // TODO: implement weathervaning?
             rateSpBodyFromPos.V.Y = 0;
             rateSpBodyFromPos.V.Z = 0;
@@ -315,7 +325,7 @@ void updatePosCtl(timeUs_t current) {
             !isActiveTrajectoryTracker())
 #endif
         {
-            posGetAccSpNed(current, useVelocityXY, useVelocityZ);
+            posGetAccSpNed(current, useVelocityXY, useVelocityZ, false);
             rateSpBodyFromPos.V.X = 0; // TODO: implement weathervaning?
             rateSpBodyFromPos.V.Y = 0;
             rateSpBodyFromPos.V.Z = 0;
@@ -326,7 +336,7 @@ void updatePosCtl(timeUs_t current) {
     posGetAttSpNedAndSpfSpBody(current);
 }
 
-static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ) {
+static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ, bool heightOnly) {
     // precalculations
     float horzPCasc = posRuntime.horz_p / posRuntime.horz_d; // emulate parallel PD with Casc system
     float vertPCasc = posRuntime.vert_p / posRuntime.vert_d; // emulate parallel PD with Casc system
@@ -336,7 +346,9 @@ static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocit
     VEC3_SCALAR_MULT_ADD(posError, -1.0f, posEstNed); // extPosNed.pos
 
     // vel setpoint = posGains * posError
-    if (!useVelocityXY) {
+    if (heightOnly) {
+        posSpNed.vel.V.X = posSpNed.vel.V.Y = 0.f;
+    } else if (!useVelocityXY) {
         posSpNed.vel.V.X = posError.V.X * horzPCasc;
         posSpNed.vel.V.Y = posError.V.Y * horzPCasc;
     }
@@ -345,7 +357,9 @@ static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocit
     }
 
     // constrain magnitude here
-    VEC3_CONSTRAIN_XY_LENGTH(posSpNed.vel, posRuntime.horz_max_v);
+    if (!heightOnly) {
+        VEC3_CONSTRAIN_XY_LENGTH(posSpNed.vel, posRuntime.horz_max_v);
+    }
 
     posSpNed.vel.V.Z = constrainf(posSpNed.vel.V.Z, -posRuntime.vert_max_v_up, posRuntime.vert_max_v_down);
 
@@ -353,6 +367,11 @@ static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocit
     fp_vector_t velError = posSpNed.vel;
     //VEC3_SCALAR_MULT_ADD(velError, -1.0f, extPosNed.vel);
     VEC3_SCALAR_MULT_ADD(velError, -1.0f, velEstNed);
+
+    if (heightOnly) {
+        velError.V.X = velError.V.Y = 0.f;
+        velIError.V.X = velIError.V.Y = 0.f;
+    }
 
     static bool accSpXYSaturated = true;
     static bool accSpZSaturated = true;
@@ -367,7 +386,11 @@ static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocit
         if (!accSpZSaturated)
             velIError.V.Z += delta * 1e-6f * velError.V.Z;
 
-        VEC3_CONSTRAIN_XY_LENGTH(velIError, posRuntime.horz_max_iterm);
+        if (posRuntime.horz_max_iterm > 0.f) {
+            VEC3_CONSTRAIN_XY_LENGTH(velIError, posRuntime.horz_max_iterm);
+        } else {
+            velIError.V.X = velIError.V.Y = 0.f;
+        }
         velIError.V.Z = constrainf(velIError.V.Z, -posRuntime.vert_max_iterm, posRuntime.vert_max_iterm);
     }
     lastCall = current;
@@ -382,7 +405,9 @@ static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocit
     accSpXYSaturated = VEC3_XY_LENGTH(accSpNedFromPos) > posRuntime.horz_max_a;
     accSpZSaturated = (accSpNedFromPos.V.Z < -posRuntime.vert_max_a_up) || (accSpNedFromPos.V.Z > posRuntime.vert_max_a_down);
 
-    VEC3_CONSTRAIN_XY_LENGTH(accSpNedFromPos, posRuntime.horz_max_a);
+    if (!heightOnly) {
+        VEC3_CONSTRAIN_XY_LENGTH(accSpNedFromPos, posRuntime.horz_max_a);
+    }
     accSpNedFromPos.V.Z = constrainf(accSpNedFromPos.V.Z, -posRuntime.vert_max_a_up, posRuntime.vert_max_a_down);
 }
 

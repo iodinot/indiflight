@@ -498,6 +498,9 @@ void updateEkf(timeUs_t currentTimeUs) {
     }
     if (flowPositionUsable(currentTimeUs) && extPosState == EXT_POS_NO_SIGNAL) {
         setPositionState(flow->pos, flow->vel);
+    } else if (extPosState == EXT_POS_NO_SIGNAL && flowPositionHeightFresh(currentTimeUs)) {
+        posEstNed.V.Z = flow->pos.V.Z;
+        velEstNed.V.Z = flow->vel.V.Z;
     }
 #endif
 
