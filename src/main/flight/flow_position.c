@@ -21,6 +21,9 @@ static uint32_t estimateTimeUs, lastQualifiedUs;
 #define MAX_COAST_US 250000u
 #define REACQUIRE_US 30000u
 #define FLOW_VELOCITY_VAR (.12f * .12f)
+// Optical corrections remove low-frequency inertial drift. A measurement
+// must not inject the equivalent of an unobserved large acceleration.
+#define MAX_FLOW_CORRECTION_MPS2 2.f
 #define HEIGHT_VAR (.025f * .025f)
 // Continuous white acceleration noise density squared, in m^2/s^3.
 #define ACCEL_NOISE_PSD 2.25f
@@ -32,6 +35,7 @@ static float originHeight, previousHeight;
 // integration 10 ms before receipt. Store rates on the FC clock; each packet
 // provides its own interval, but has no exposure timestamp.
 #define FLOW_END_LAG_US 5000u
+#define FLOW_TIMING_MARGIN_US 10000u
 #define RATE_HISTORY_SIZE 32
 #define MAX_RATE_GAP_US 12000u
 typedef struct { uint32_t time; float p, q; } flowRateSample_t;
@@ -66,35 +70,45 @@ static bool opticalWindowRates(uint32_t now, const mtf01pSample_t *flow,
     const uint32_t startAge = endAge + flow->intervalUs;
     float integralP = 0.f, integralQ = 0.f;
     float minP = INFINITY, maxP = -INFINITY, minQ = INFINITY, maxQ = -INFINITY;
+    const uint32_t earliest = startAge + FLOW_TIMING_MARGIN_US;
+    const uint32_t latest = endAge > FLOW_TIMING_MARGIN_US ? endAge - FLOW_TIMING_MARGIN_US : 0;
+    bool covered = false;
     unsigned i = rateHead;
     for (unsigned n = 1; n < rateCount; ++n) {
         const flowRateSample_t newer = rates[i];
         i = (i + RATE_HISTORY_SIZE - 1u) % RATE_HISTORY_SIZE;
         const flowRateSample_t older = rates[i];
         const uint32_t a = now - newer.time, b = now - older.time;
-        if (a >= startAge) {
+        if (a >= earliest) {
             break;
         }
-        if (b <= endAge) {
+        if (b > latest) {
+            // Timing was calibrated on a 10 ms grid. Include the neighbouring
+            // frame when bounding rotation sensitivity near a rate extremum.
+            minP = fminf(minP, fminf(older.p, newer.p));
+            maxP = fmaxf(maxP, fmaxf(older.p, newer.p));
+            minQ = fminf(minQ, fminf(older.q, newer.q));
+            maxQ = fmaxf(maxQ, fmaxf(older.q, newer.q));
+        }
+        if (a >= startAge || b <= endAge) {
             continue;
         }
         const uint32_t lo = a > endAge ? a : endAge;
         const uint32_t hi = b < startAge ? b : startAge;
-        const float u = (float)(lo-a)/(b-a), v = (float)(hi-a)/(b-a);
-        const float p0 = newer.p + u*(older.p-newer.p), p1 = newer.p + v*(older.p-newer.p);
-        const float q0 = newer.q + u*(older.q-newer.q), q1 = newer.q + v*(older.q-newer.q);
-        integralP += .5f*(p0+p1)*(hi-lo);
-        integralQ += .5f*(q0+q1)*(hi-lo);
-        minP = fminf(minP, fminf(p0,p1)); maxP = fmaxf(maxP, fmaxf(p0,p1));
-        minQ = fminf(minQ, fminf(q0,q1)); maxQ = fmaxf(maxQ, fmaxf(q0,q1));
+        // Midpoint of a linear segment equals its average.
+        const float midpoint = (.5f * ((hi - a) + (lo - a))) / (b - a);
+        integralP += (newer.p + midpoint * (older.p - newer.p)) * (hi - lo);
+        integralQ += (newer.q + midpoint * (older.q - newer.q)) * (hi - lo);
         if (b >= startAge) {
-            *meanP = integralP / flow->intervalUs;
-            *meanQ = integralQ / flow->intervalUs;
-            *rateSpanSquared = sq(maxP-minP) + sq(maxQ-minQ);
-            return true;
+            covered = true;
         }
     }
-    return false;
+    if (covered) {
+        *meanP = integralP / flow->intervalUs;
+        *meanQ = integralQ / flow->intervalUs;
+        *rateSpanSquared = sq(maxP - minP) + sq(maxQ - minQ);
+    }
+    return covered;
 }
 
 void flowPositionInit(uint32_t now)
@@ -277,8 +291,8 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         measured[i] = r->m[i][0]*forward + r->m[i][1]*right + r->m[i][2]*bodyDown;
     }
     // Timing uncertainty during rotation grows into metric velocity uncertainty
-    // in proportion to slant range. Half the observed rate span corresponds
-    // to half a frame of timing uncertainty under locally linear rates.
+    // in proportion to slant range. Use half the peak-to-peak rate variation
+    // in the timestamp uncertainty window as the rate error scale.
     const float rotationVar = .25f * range * range * spanSquared;
     const float measurementVar = FLOW_VELOCITY_VAR + rotationVar;
     // An uncertain observation must not establish a new local origin/velocity.
@@ -286,12 +300,13 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         warmupUs = 0;
         return;
     }
-    // Use the nominal noise for rejection. Increasing the update variance
-    // during rotation must not also excuse an arbitrary velocity innovation.
+    // Use angular uncertainty in the innovation test only on an established
+    // track. Acquisition and recovery must agree with the inertial prior.
     if (propagating) {
         float nis = 0.f;
         for (unsigned i = 0; i < 2; ++i) {
-            nis += sq(measured[i] - state.vel.A[i]) / (cov[i].vv + FLOW_VELOCITY_VAR);
+            const float gateVar = state.valid ? measurementVar : FLOW_VELOCITY_VAR;
+            nis += sq(measured[i] - state.vel.A[i]) / (cov[i].vv + gateVar);
         }
         if (!(nis <= 25.f)) {
             warmupUs = 0;
@@ -308,6 +323,7 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         originHeight = height;
         originSet = true;
     }
+    const bool continuing = propagating;
     if (!propagating) {
         ++state.generation;  // Motion during an unbridged gap is unobservable.
         // There is no horizontal position observation after an unbridged gap.
@@ -322,8 +338,17 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         propagating = true;
     }
     correctHeight(originHeight - height);
+    float updateVar = measurementVar;
+    if (continuing && rotationVar > FLOW_VELOCITY_VAR) {
+        // Both horizontal axes use the same effective observation variance.
+        // Bound the correction vector per optical interval and update the
+        // covariance with the actual gain used, including after a missed frame.
+        const float dv = sqrtf(sq(measured[0]-state.vel.V.X) + sq(measured[1]-state.vel.V.Y));
+        const float maxPrior = fmaxf(cov[0].vv, cov[1].vv);
+        updateVar = fmaxf(updateVar, maxPrior * (dv / (MAX_FLOW_CORRECTION_MPS2 * dt) - 1.f));
+    }
     for (unsigned i = 0; i < 2; ++i) {
-        correctVelocity(i, measured[i], measurementVar);
+        correctVelocity(i, measured[i], updateVar);
     }
     if (warmupUs < WARMUP_US) {
         warmupUs += flow->intervalUs;

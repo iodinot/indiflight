@@ -207,30 +207,37 @@ TEST_F(FlowPosition, RejectsContinuousOutliersWithoutMovingTheTrack) {
     EXPECT_NEAR(flowPositionGet()->pos.V.Y, 0.f, .01f);
 }
 
-TEST_F(FlowPosition, IntegratesDelayedExposureDuringRapidRoll) {
-    sensor.range.value[0] = 1500;
-    warm();
-    const float omega = 2.f * 3.14159265f * 15.f;
-    const uint32_t start = now;
-    float peak = 0.f;
-    for (int i = 1; i <= 500; ++i) {
-        now += 2000;
-        const float t = (now - start) * 1e-6f;
-        const float rate = 5.f * sinf(omega*t);
-        if (i % 5 == 0) {
-            const float a = fmaxf(0.f,t-.015f), b = fmaxf(0.f,t-.005f);
-            const float rollAngle = 5.f / omega * (cosf(omega*a) - cosf(omega*b));
-            sensor.flow.value[0] = lroundf(545.68f * rollAngle);
-            sensor.flow.value[1] = lroundf(6.04f * rollAngle);
-            ++sensor.flow.frames;
-            sensor.flow.receivedAtUs = sensor.range.receivedAtUs = now;
+// Exercise the same motion with calibrated timing and with a 10 ms
+// mismatch between the actual exposure and the assumed exposure.
+TEST_F(FlowPosition, RapidRollWithUncertainExposureTiming) {
+    for (float centreLag : {.010f, .020f}) {
+        flowPositionInit(now);
+        ASSERT_TRUE(flowPositionPrefer(FLOW_BOOT_FLOW));
+        sensor.range.value[0] = 1500;
+        warm();
+        const float omega = 2.f * 3.14159265f * 15.f;
+        const uint32_t start = now;
+        float peak = 0.f;
+        for (int i = 1; i <= 500; ++i) {
+            now += 2000;
+            const float t = (now - start) * 1e-6f;
+            const float rate = 5.f * sinf(omega*t);
+            if (i % 5 == 0) {
+                const float a = fmaxf(0.f,t-centreLag-.005f), b = fmaxf(0.f,t-centreLag+.005f);
+                const float rollAngle = 5.f / omega * (cosf(omega*a) - cosf(omega*b));
+                sensor.flow.value[0] = lroundf(545.68f * rollAngle);
+                sensor.flow.value[1] = lroundf(6.04f * rollAngle);
+                ++sensor.flow.frames;
+                sensor.flow.receivedAtUs = sensor.range.receivedAtUs = now;
+            }
+            update(63, rate, 0.f);
+            peak = fmaxf(peak, fabsf(flowPositionGet()->vel.V.Y));
+            ASSERT_TRUE(flowPositionFresh(now)) << centreLag << " at " << t << "s";
         }
-        update(63, rate, 0.f);
-        peak = fmaxf(peak, fabsf(flowPositionGet()->vel.V.Y));
-        ASSERT_TRUE(flowPositionFresh(now));
+        EXPECT_LT(peak, centreLag < .015f ? .15f : .45f);
     }
-    EXPECT_LT(peak,.15f);
 }
+
 
 TEST_F(FlowPosition, InconsistentXyEventuallyExpiresEvenWithFreshPackets) {
     warm();
