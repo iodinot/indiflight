@@ -11,6 +11,10 @@
 #include "drivers/motor.h"
 #include "drivers/time.h"
 #include "flight/ekf.h"
+#include "flight/flow_position.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/imu.h"
+#endif
 #include "io/external_pos.h"
 #include "pg/motor.h"
 #include "sensors/gyro.h"
@@ -43,21 +47,88 @@ void policyObservationRelatchGoal(void)
     relatchGoal = true;
 }
 
-static void observeEkf(policyObservation_t *sample, timeUs_t now)
+// One sample is consumed both by onboard inference and the ROS telemetry packet.
+typedef struct {
+    fp_vector_t position, velocity;
+    fp_rotationMatrix_t bodyToWorld;
+    flowBootSource_e source;
+    uint32_t generation, poseAge, fusionAge;
+    bool initialized, aided, coasting;
+} selectedEstimate_t;
+
+static selectedEstimate_t selected;
+
+static selectedEstimate_t readEstimate(timeUs_t now)
 {
-    uint32_t generation;
-    sample->fusionAge = ekfPolicyFusionAge(now, &generation);
+    selectedEstimate_t e = { .source = FLOW_BOOT_MOCAP, .poseAge = POLICY_AGE_UNKNOWN,
+        .fusionAge = POLICY_AGE_UNKNOWN };
+#ifdef USE_FLOW_COLD_START
+    const flowPosition_t *flow = flowPositionGet();
+    e.source = flow->source;
+    if (e.source == FLOW_BOOT_WAIT) {
+        return e;
+    }
+    if (e.source == FLOW_BOOT_FLOW) {
+        e.generation = flow->generation;
+        if (flowPositionUsable(now)) {
+            e.initialized = true;
+            e.position = flow->pos;
+            e.velocity = flow->vel;
+            e.bodyToWorld = rMat;
+            e.fusionAge = e.poseAge = (uint32_t)(now - flow->lastGoodUs);
+            if (finiteVector(e.position.A, 3) && finiteVector(e.velocity.A, 3)
+                && finiteVector(e.bodyToWorld.m[0], 3) && finiteVector(e.bodyToWorld.m[1], 3)
+                && finiteVector(e.bodyToWorld.m[2], 3)) {
+                e.aided = flowPositionFresh(now);
+                e.coasting = !e.aided;
+            }
+        }
+        return e;
+    }
+#endif
+    e.fusionAge = ekfPolicyFusionAge(now, &e.generation);
     if (externalPoseMspCount != lastPoseCount) {
         lastPoseCount = externalPoseMspCount;
         policyTimestampRecord(&poseTime, externalPoseMspLastRx);
     }
-    sample->poseAge = policyTimestampAge(&poseTime, now);
+    e.poseAge = policyTimestampAge(&poseTime, now);
+    e.initialized = ekf_initialized;
+    if (!e.initialized) {
+        return e;
+    }
+#ifdef USE_EKF_BENCH_RECOVERY
+    e.coasting = ekfBenchPredicting();
+#endif
+    const float *x = ekf_get_X();
+    if (!finiteVector(x, 9)) {
+        e.coasting = false;
+        return e;
+    }
+    e.aided = !e.coasting && extPosState != EXT_POS_NO_SIGNAL &&
+        e.poseAge < EXT_POS_TIMEOUT_US && e.fusionAge < EXT_POS_TIMEOUT_US;
+    if (e.aided || e.coasting) {
+        memcpy(e.position.A, x, sizeof(e.position.A));
+        memcpy(e.velocity.A, x + 3, sizeof(e.velocity.A));
+        const fp_euler_t euler = { .angles = { .roll = x[6], .pitch = x[7], .yaw = x[8] } };
+        rotationMatrix_of_fp_euler(&e.bodyToWorld, &euler);
+    }
+    return e;
+}
+
+static void observeEkf(policyObservation_t *sample, timeUs_t now)
+{
+    const selectedEstimate_t e = readEstimate(now);
+    const bool sameSource = e.source == selected.source;
+    selected = e;
+    const uint32_t generation = e.generation;
+    sample->fusionAge = e.fusionAge;
+    sample->poseAge = e.poseAge;
     sample->goalGeneration = latest.goalGeneration;
-    if (operatorGoal && operatorGoalGeneration != generation) {
+    if (operatorGoal && (!sameSource || operatorGoalGeneration != generation)) {
         operatorGoal = false;
     }
     sample->goalRevision = goalRevision;
-    const bool haveGoal = operatorGoal || (!relatchGoal && (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation);
+    const bool haveGoal = operatorGoal || (sameSource && !relatchGoal && (latest.flags & POLICY_GOAL_LATCHED) && latest.goalGeneration == generation);
     if (operatorGoal) {
         sample->flags |= POLICY_GOAL_LATCHED | POLICY_GOAL_OPERATOR;
         sample->goalGeneration = generation;
@@ -66,7 +137,7 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
         sample->flags |= POLICY_GOAL_LATCHED;
         memcpy(sample->goalNed, latest.goalNed, sizeof(sample->goalNed));
     }
-    if (!ekf_initialized) {
+    if (!e.initialized) {
         return;
     }
 
@@ -75,34 +146,26 @@ static void observeEkf(policyObservation_t *sample, timeUs_t now)
         || (available && sample->fusionAge >= (timeUs_t)(now - latest.sampledAt))) {
         sample->flags |= POLICY_EKF_PREDICTING;
     }
-#ifdef USE_EKF_BENCH_RECOVERY
-    if (ekfBenchPredicting()) {
-        sample->flags |= POLICY_EKF_COASTING;
-        return;
+    if (e.coasting) {
+        sample->flags |= POLICY_EKF_COASTING | POLICY_EKF_PREDICTING;
     }
-#endif
-    const float *x = ekf_get_X();
-    if (extPosState == EXT_POS_NO_SIGNAL || sample->poseAge >= EXT_POS_TIMEOUT_US
-        || sample->fusionAge >= EXT_POS_TIMEOUT_US || !finiteVector(x, 9)) {
+    if (!e.aided) {
         return;
     }
 
     sample->flags |= POLICY_EKF_VALID | POLICY_GOAL_LATCHED;
     relatchGoal = false;
     if (!haveGoal) {
-        memcpy(sample->goalNed, x, sizeof(sample->goalNed));
+        memcpy(sample->goalNed, e.position.A, sizeof(sample->goalNed));
         sample->goalGeneration = generation;
     }
-    const fp_euler_t euler = { .angles = { .roll = x[6], .pitch = x[7], .yaw = x[8] } };
-    fp_rotationMatrix_t bodyToWorld;
-    rotationMatrix_of_fp_euler(&bodyToWorld, &euler);
     for (unsigned bodyAxis = 0; bodyAxis < 3; bodyAxis++) {
         for (unsigned worldAxis = 0; worldAxis < 3; worldAxis++) {
-            const float projection = bodyToWorld.m[worldAxis][bodyAxis];
-            sample->values[bodyAxis] += projection * (sample->goalNed[worldAxis] - x[worldAxis]);
-            sample->values[3 + bodyAxis] += projection * x[3 + worldAxis];
+            const float projection = e.bodyToWorld.m[worldAxis][bodyAxis];
+            sample->values[bodyAxis] += projection * (sample->goalNed[worldAxis] - e.position.A[worldAxis]);
+            sample->values[3 + bodyAxis] += projection * e.velocity.A[worldAxis];
         }
-        sample->values[6 + bodyAxis] = bodyToWorld.m[2][bodyAxis];
+        sample->values[6 + bodyAxis] = e.bodyToWorld.m[2][bodyAxis];
     }
 }
 
@@ -169,36 +232,67 @@ const policyObservation_t *policyObservationLatest(void)
     return available ? &latest : NULL;
 }
 
+bool policyEstimateWrite(sbuf_t *out)
+{
+    // Follows the matching observation and shadow in 0x4014.
+    if (!available || sbufBytesRemaining(out) < 48) {
+        return false;
+    }
+    sbufWriteU8(out, 1);
+    sbufWriteU8(out, selected.source);
+    sbufWriteU8(out, selected.aided ? 1 : selected.coasting ? 2 : 0);
+    sbufWriteU8(out, 0);
+    sbufWriteU32(out, selected.generation);
+    for (unsigned i = 0; i < 3; ++i) {
+        writeFloat(out, selected.position.A[i]);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        writeFloat(out, selected.velocity.A[i]);
+    }
+    fp_quaternion_t q = {0};
+    if (selected.aided || selected.coasting) {
+        quaternion_of_rotationMatrix(&q, &selected.bodyToWorld);
+    }
+    writeFloat(out, q.x);
+    writeFloat(out, q.y);
+    writeFloat(out, q.z);
+    writeFloat(out, q.w);
+    return true;
+}
+
 bool policyObservationSetGoal(sbuf_t *in, sbuf_t *out)
 {
-    enum { VERSION = 1, SET_COORDINATES = 1, CAPTURE_POSITION = 2 };
-    const int requestSize = sbufBytesRemaining(in);
-    if ((requestSize != 2 && requestSize != 14) || sbufBytesRemaining(out) < 18
-        || sbufReadU8(in) != VERSION) {
+    enum { SET_COORDINATES = 1, CAPTURE_POSITION = 2 };
+    const int size = sbufBytesRemaining(in);
+    if (size < 2 || sbufBytesRemaining(out) < 18) {
         return false;
     }
+    const uint8_t version = sbufReadU8(in);
     const uint8_t mode = sbufReadU8(in);
-    if ((mode != SET_COORDINATES || requestSize != 14) && (mode != CAPTURE_POSITION || requestSize != 2)) {
+    const int prefix = version == 2 ? 7 : 2;
+    if ((version != 1 && version != 2) ||
+        !((mode == SET_COORDINATES && size == prefix + 12) || (mode == CAPTURE_POSITION && size == prefix))) {
         return false;
     }
-
     const timeUs_t now = micros();
-    uint32_t generation;
-    const uint32_t fusionAge = ekfPolicyFusionAge(now, &generation);
-    if (!available || !(latest.flags & POLICY_EKF_VALID) || latest.goalGeneration != generation
-        || !ekf_initialized || extPosState == EXT_POS_NO_SIGNAL
-        || fusionAge >= EXT_POS_TIMEOUT_US || policyTimestampAge(&poseTime, now) >= EXT_POS_TIMEOUT_US) {
+    const selectedEstimate_t current = readEstimate(now);
+    const uint32_t generation = current.generation;
+    if (!available || !(latest.flags & POLICY_EKF_VALID) || !current.aided ||
+        selected.source != current.source || latest.goalGeneration != generation ||
+        now - latest.sampledAt >= EXT_POS_TIMEOUT_US) {
         return false;
     }
-#ifdef USE_EKF_BENCH_RECOVERY
-    if (ekfBenchPredicting()) {
-        return false;
+    if (version == 2) {
+        if (sbufReadU8(in) != current.source || sbufReadU32(in) != generation) {
+            return false;
+        }
+    } else if (current.source != FLOW_BOOT_MOCAP) {
+        return false; // Legacy coordinate requests use the mocap frame.
     }
-#endif
 
     float goal[3];
     if (mode == CAPTURE_POSITION) {
-        memcpy(goal, ekf_get_X(), sizeof(goal));
+        memcpy(goal, current.position.A, sizeof(goal));
     } else {
         for (unsigned i = 0; i < 3; i++) {
             const uint32_t bits = sbufReadU32(in);
@@ -216,7 +310,7 @@ bool policyObservationSetGoal(sbuf_t *in, sbuf_t *out)
     memcpy(operatorGoalNed, goal, sizeof(goal));
     ++goalRevision;
 
-    sbufWriteU8(out, VERSION);
+    sbufWriteU8(out, version);
     sbufWriteU8(out, mode);
     sbufWriteU32(out, generation);
     for (unsigned i = 0; i < 3; i++) {

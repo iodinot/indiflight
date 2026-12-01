@@ -37,4 +37,5 @@
 #define MSP2_INDI_POLICY_SET_GOAL           0x4010
 #define MSP2_INDI_FLOW_POSITION             0x4011
 #define MSP2_INDI_VIO_POSE                  0x4012
+#define MSP2_INDI_SELECTED_TELEMETRY        0x4014
 #define MSP2_INDI_BOOT_PREFERENCE               0x4013

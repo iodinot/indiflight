@@ -93,7 +93,7 @@ policy_observation_unittest_SRC := \
         $(USER_DIR)/drivers/dshot.c \
         $(USER_DIR)/common/maths.c \
         $(USER_DIR)/common/streambuf.c
-policy_observation_unittest_DEFINES := USE_EKF= USE_GPS_PI= USE_DSHOT= USE_DSHOT_TELEMETRY= USE_POLICY_OBSERVATION=
+policy_observation_unittest_DEFINES := USE_FLOW_COLD_START= USE_EKF= USE_GPS_PI= USE_DSHOT= USE_DSHOT_TELEMETRY= USE_POLICY_OBSERVATION=
 
 legacy_position_unittest_SRC := \
         $(USER_DIR)/flight/legacy_position.c \

@@ -11,7 +11,7 @@ typedef enum {
 
 typedef struct {
     fp_vector_t pos, vel;
-    uint32_t lastGoodUs;
+    uint32_t lastGoodUs, generation;
     flowBootSource_e source, preferred;
     bool valid;
 } flowPosition_t;

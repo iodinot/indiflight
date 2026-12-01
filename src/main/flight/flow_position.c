@@ -229,6 +229,7 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
         originSet = true;
     }
     if (!propagating) {
+        ++state.generation;  // Motion during an unbridged gap is unobservable.
         // There is no horizontal position observation after an unbridged gap.
         // Restart the velocity prior at rest with high uncertainty, retaining XY.
         for (unsigned i = 0; i < 3; ++i) {

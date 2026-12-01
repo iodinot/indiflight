@@ -67,4 +67,5 @@ const policyObservation_t *policyObservationLatest(void);
 void policyObservationRelatchGoal(void);
 void policyObservationUpdate(timeUs_t loopTimeUs);
 bool policyObservationWrite(sbuf_t *out);
+bool policyEstimateWrite(sbuf_t *out);
 bool policyObservationSetGoal(sbuf_t *in, sbuf_t *out);

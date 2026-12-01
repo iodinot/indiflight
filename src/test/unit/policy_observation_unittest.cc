@@ -8,11 +8,18 @@ extern "C" {
 #include "common/maths.h"
 #include "drivers/dshot.h"
 #include "flight/ekf.h"
+#include "flight/flow_position.h"
 #include "flight/policy_observation.h"
 #include "io/external_pos.h"
 #include "pg/motor.h"
 #include "sensors/gyro.h"
 
+static flowPosition_t local;
+static bool usable, fresh;
+fp_rotationMatrix_t rMat;
+const flowPosition_t *flowPositionGet(void) { return &local; }
+bool flowPositionUsable(uint32_t) { return usable; }
+bool flowPositionFresh(uint32_t) { return fresh; }
 uint8_t atomic_BASEPRI;
 int16_t debug[DEBUG16_VALUE_COUNT];
 uint8_t debugMode;
@@ -118,6 +125,7 @@ TEST(PolicyObservation, TimestampDoesNotBecomeFreshAfterWrap)
 
 TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
 {
+    local.source = FLOW_BOOT_MOCAP;
     nowUs = UINT32_MAX - 5000;
     ekf_initialized = true;
     generation = 1;
@@ -135,7 +143,7 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
 
     policyObservationUpdate(nowUs);
     const Observation first = readObservation();
-    EXPECT_EQ(first.seq, 1u);
+    const auto firstSeq = first.seq;
     EXPECT_EQ(first.sampledAt, nowUs);
     EXPECT_EQ(first.generation, 1u);
     EXPECT_EQ(first.flags, POLICY_EKF_INITIALIZED | POLICY_EKF_VALID | POLICY_GYRO_VALID | POLICY_GOAL_LATCHED
@@ -155,7 +163,7 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
     EXPECT_FLOAT_EQ(first.values[13], 0.0f);
 
     advance(2000);
-    EXPECT_EQ(readObservation().seq, 1u);
+    EXPECT_EQ(readObservation().seq, firstSeq);
     dshotTelemetryState.motorState[0].telemetryTypes |= (1 << DSHOT_TELEMETRY_TYPE_TEMPERATURE);
     dshotPolicyRecordErpm(0, 0x0237, nowUs); // EDT temperature leaves the eRPM stamp alone.
     dshotPolicyRecordErpm(0, DSHOT_TELEMETRY_INVALID, nowUs);
@@ -166,7 +174,7 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
     advance(8000);
 
     const Observation yaw = readObservation();
-    EXPECT_EQ(yaw.seq, 2u);
+    EXPECT_EQ(yaw.seq, firstSeq + 1u);
     EXPECT_EQ(yaw.sampledAt, 4999u);
     EXPECT_EQ(yaw.flags & POLICY_EKF_PREDICTING, POLICY_EKF_PREDICTING);
     EXPECT_EQ(yaw.poseAge, 10000u);
@@ -215,4 +223,63 @@ TEST(PolicyObservation, SerializesAlignedSnapshotsAcrossDataLossAndWrap)
     EXPECT_FLOAT_EQ(reacquired.goal[0], 4.0f);
     EXPECT_NEAR(reacquired.values[7], 1.0f, 1e-5);
     EXPECT_NEAR(reacquired.values[8], 0.0f, 1e-5);
+}
+
+TEST(PolicyObservation, SelectedFlowSuppliesPoseVelocityAttitudeAndScopedGoals)
+{
+    local = {};
+    local.source = FLOW_BOOT_FLOW;
+    local.generation = 9;
+    local.pos.V.X = 4;
+    local.vel.V.Y = 2;
+    rMat = {};
+    rMat.m[0][1] = -1;
+    rMat.m[1][0] = rMat.m[2][2] = 1;
+    extPosState = EXT_POS_NO_SIGNAL;
+    ekf_initialized = false;
+    usable = fresh = true;
+    nowUs += 100000;
+    local.lastGoodUs = nowUs;
+    policyObservationUpdate(nowUs);
+    const Observation o = readObservation();
+    EXPECT_TRUE(o.flags & POLICY_EKF_VALID);
+    EXPECT_EQ(o.generation, 9u);
+    EXPECT_FLOAT_EQ(o.goal[0], 4);
+    EXPECT_FLOAT_EQ(o.values[3], 2);
+    EXPECT_FLOAT_EQ(o.values[8], 1);
+    uint8_t wire[48], ack[18];
+    sbuf_t buf = {wire, wire + sizeof(wire)};
+    ASSERT_TRUE(policyEstimateWrite(&buf));
+    EXPECT_EQ(buf.ptr - wire, 48);
+    EXPECT_EQ(wire[1], FLOW_BOOT_FLOW);
+    EXPECT_EQ(wire[2], 1);
+    sbufSwitchToReader(&buf, wire);
+    buf.ptr += 8;
+    EXPECT_FLOAT_EQ(readFloat(&buf), 4.f);
+    buf.ptr += 28;
+    EXPECT_NEAR(readFloat(&buf), sqrtf(.5f), 1e-5);
+    EXPECT_NEAR(readFloat(&buf), sqrtf(.5f), 1e-5);
+    auto capture = [&](uint8_t source, uint8_t epoch) {
+        uint8_t data[] = {2, 2, source, epoch, 0, 0, 0};
+        sbuf_t in = {data, data + sizeof(data)}, out = {ack, ack + sizeof(ack)};
+        return policyObservationSetGoal(&in, &out);
+    };
+    EXPECT_FALSE(capture(FLOW_BOOT_MOCAP, 9));
+    EXPECT_FALSE(capture(FLOW_BOOT_FLOW, 8));
+    EXPECT_TRUE(capture(FLOW_BOOT_FLOW, 9));
+    fresh = false;
+    advance(10000);
+    EXPECT_TRUE(readObservation().flags & POLICY_EKF_COASTING);
+    EXPECT_FALSE(readObservation().flags & POLICY_EKF_VALID);
+    EXPECT_FALSE(capture(FLOW_BOOT_FLOW, 9));
+    usable = false;
+    advance(10000);
+    EXPECT_FALSE(readObservation().flags & POLICY_EKF_INITIALIZED);
+    usable = fresh = true;
+    local.generation++;
+    local.pos.V.X = 7;
+    advance(10000);
+    const auto reacquired = readObservation();
+    EXPECT_FALSE(reacquired.flags & POLICY_GOAL_OPERATOR);
+    EXPECT_FLOAT_EQ(reacquired.goal[0], 7);
 }
