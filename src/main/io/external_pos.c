@@ -24,6 +24,9 @@
 
 #include "pi-messages.h"
 #include "external_pos.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 #include "common/maths.h"
 #include "drivers/time.h"
 #include "common/time.h"
@@ -58,7 +61,7 @@ static const pi_EXTERNAL_POSE_t *activeExternalPose;
 uint32_t externalPoseMspCount;
 timeUs_t externalPoseMspLastRx;
 
-bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
+bool externalPoseValid(const float values[EXT_POSE_MSP_FLOAT_COUNT])
 {
     for (unsigned i = 0; i < EXT_POSE_MSP_FLOAT_COUNT; i++) {
         if (!isfinite(values[i]) || fabsf(values[i]) > (i < 3 ? 10000.0f : (i < 6 ? 100.0f : 1.01f))) {
@@ -66,10 +69,15 @@ bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs
         }
     }
     const float norm2 = sq(values[6]) + sq(values[7]) + sq(values[8]) + sq(values[9]);
-    if (norm2 < 0.96f || norm2 > 1.04f) {
+    return norm2 >= 0.96f && norm2 <= 1.04f;
+}
+
+bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
+{
+    if (!externalPoseValid(values)) {
         return false;
     }
-    const float invNorm = 1.0f / sqrtf(norm2);
+    const float invNorm = 1.0f / sqrtf(sq(values[6]) + sq(values[7]) + sq(values[8]) + sq(values[9]));
     mspPose = (pi_EXTERNAL_POSE_t) {
         .time_us = receivedAt,
         .ned_x = values[0], .ned_y = values[1], .ned_z = values[2],
@@ -96,6 +104,16 @@ void checkNewPos(void) {
         pose = piMsgExternalPoseRx;
     }
 
+#ifdef USE_FLOW_COLD_START
+    if (pose && pose != &mspPose) {
+        const float values[] = {pose->ned_x,pose->ned_y,pose->ned_z,pose->ned_xd,pose->ned_yd,pose->ned_zd,
+            pose->body_qi,pose->body_qx,pose->body_qy,pose->body_qz};
+        if (now - pose->time_us > EXT_POS_TIMEOUT_US || !externalPoseValid(values)
+            || !flowPositionSelect(FLOW_BOOT_MOCAP, now)) {
+            pose = NULL;
+        }
+    }
+#endif
     if (!pose) {
         extPosState = EXT_POS_NO_SIGNAL;
     } else if (!activeExternalPose || pose->time_us != extLatestMsgTime) {

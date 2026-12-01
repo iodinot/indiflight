@@ -25,6 +25,9 @@
 
 
 #include "pos_ctl.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 
 #include "io/external_pos.h"
 #include "flight/imu.h"
@@ -182,6 +185,11 @@ static bool localHoldCommand;
 bool posCtlCanCaptureLocalHold(timeUs_t now)
 {
     const timeDelta_t age = cmpTimeUs(now, extLatestMsgTime);
+#ifdef USE_FLOW_COLD_START
+    if (flowPositionFresh(now)) {
+        return true;
+    }
+#endif
     return posCtlLocalEstimateUsable(age) && age <= EXT_POS_TIMEOUT_US / 2;
 }
 
@@ -206,7 +214,16 @@ void updatePosCtl(timeUs_t current) {
     static positionStickAxis_t verticalStick;
     const bool selected = FLIGHT_MODE(POSITION_MODE);
     const bool armed = ARMING_FLAG(ARMED);
-    const bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
+    bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
+#ifdef USE_FLOW_COLD_START
+    const bool usingLocalFlow = flowPositionFresh(current);
+    if (usingLocalFlow && selected) {
+        timeInDeadreckoning = cmpTimeUs(current, flowPositionGet()->lastGoodUs);
+        haveFix = true;
+    }
+    // External trajectory/setpoint coordinates have no common origin with optical flow.
+    forceFallback = usingLocalFlow && (!selected || !armed);
+#endif
     const bool canCapture = haveFix && timeInDeadreckoning <= EXT_POS_TIMEOUT_US / 2;
     const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix);
 #ifdef USE_LEGACY_PID_POSITION
@@ -281,8 +298,17 @@ void updatePosCtl(timeUs_t current) {
 
 #ifdef USE_TRAJECTORY_TRACKER
         // use acc and body rate setpoints from trajectory tracker if it is active
-        updateTrajectoryTracker(current);
-        if (!isActiveTrajectoryTracker())
+#ifdef USE_FLOW_COLD_START
+        if (!usingLocalFlow)
+#endif
+        {
+            updateTrajectoryTracker(current);
+        }
+        if (
+#ifdef USE_FLOW_COLD_START
+            usingLocalFlow ||
+#endif
+            !isActiveTrajectoryTracker())
 #endif
         {
             posGetAccSpNed(current, useVelocityXY, useVelocityZ);

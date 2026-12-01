@@ -35,3 +35,6 @@
 #define MSP2_INDI_POLICY_SHADOW             0x400E
 #define MSP2_INDI_POLICY_COMBINED           0x400F
 #define MSP2_INDI_POLICY_SET_GOAL           0x4010
+#define MSP2_INDI_FLOW_POSITION             0x4011
+#define MSP2_INDI_VIO_POSE                  0x4012
+#define MSP2_INDI_BOOT_PREFERENCE               0x4013

@@ -24,6 +24,9 @@
  */
 
 #include "ekf.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 
 #include "flight/policy_observation.h"
 #include "io/external_pos.h"  		// for extPosNed
@@ -481,6 +484,16 @@ void updateEkf(timeUs_t currentTimeUs) {
 
     // run fallback in advance so it doesnt lose sync
     imuUpdateAttitude(currentTimeUs);
+
+#ifdef USE_FLOW_COLD_START
+    const flowPosition_t *flow = flowPositionGet();
+    flowPositionUpdate(currentTimeUs, imuHasFlowAttitude(),
+        mtf01pGetStatus(), mtf01pGetFlags(), &rMat,
+        DEGREES_TO_RADIANS(gyro.gyroADCf[0]), DEGREES_TO_RADIANS(gyro.gyroADCf[1]));
+    if (flowPositionFresh(currentTimeUs) && extPosState == EXT_POS_NO_SIGNAL) {
+        setPositionState(flow->pos, flow->vel);
+    }
+#endif
 
     // update system state with EKF data, if possible and configured
     if (ekf_initialized && (extPosState != EXT_POS_NO_SIGNAL)

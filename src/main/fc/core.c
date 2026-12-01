@@ -67,6 +67,9 @@
 #endif
 
 #include "flight/imu.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 #include "flight/mixer.h"
 #include "flight/mixer_init.h"
 #include "flight/motor_test.h"
@@ -1102,7 +1105,12 @@ void processRxModes(timeUs_t currentTimeUs)
                 stopTrajectoryTracker();
             }
 #endif
-            if (extPosState >= EXT_POS_STILL_VALID
+            const bool havePositionSource = extPosState >= EXT_POS_STILL_VALID
+#ifdef USE_FLOW_COLD_START
+                || flowPositionFresh(currentTimeUs)
+#endif
+                ;
+            if (havePositionSource
 #ifdef USE_LEGACY_PID_POSITION
                 && (!FLIGHT_MODE(PID_MODE) || posCtlCanCaptureLocalHold(currentTimeUs))
 #endif

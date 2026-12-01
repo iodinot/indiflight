@@ -673,6 +673,13 @@ bool shouldInitializeGPSHeading(void)
     return false;
 }
 
+#ifdef USE_FLOW_COLD_START
+bool imuHasFlowAttitude(void)
+{
+    return attitudeIsEstablished && acc.isAccelUpdatedAtLeastOnce && gyroIsCalibrationComplete();
+}
+#endif
+
 float getCosTiltAngle(void)
 {
     return rMat.m[2][2];

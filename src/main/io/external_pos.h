@@ -92,6 +92,7 @@ extern ext_pos_state_t posSetpointState;
 
 // MSP layout: position NED (m), velocity NED (m/s), quaternion NED<-FRD (wxyz).
 #define EXT_POSE_MSP_FLOAT_COUNT 10
+bool externalPoseValid(const float values[EXT_POSE_MSP_FLOAT_COUNT]);
 bool externalPoseMspReceive(const float sample[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt);
 extern uint32_t externalPoseMspCount;
 extern timeUs_t externalPoseMspLastRx;

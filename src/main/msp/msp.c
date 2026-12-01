@@ -110,6 +110,9 @@
 #include "io/serial.h"
 #ifdef USE_MTF01P
 #include "io/mtf01p.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 #endif
 #include "io/serial_4way.h"
 #include "io/servos.h"
@@ -4313,13 +4316,29 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     if (mspCommonProcessOutCommand(cmdMSP, dst, mspPostProcessFn)) {
         ret = MSP_RESULT_ACK;
 #ifdef USE_GPS_PI
-    } else if (cmdMSP == MSP2_INDI_EXTERNAL_POSE) {
+    } else if (cmdMSP == MSP2_INDI_EXTERNAL_POSE
+#ifdef USE_FLOW_COLD_START
+            || cmdMSP == MSP2_INDI_VIO_POSE
+#endif
+            ) {
         float sample[EXT_POSE_MSP_FLOAT_COUNT];
         if (sbufBytesRemaining(src) != sizeof(sample)) {
             ret = MSP_RESULT_ERROR;
         } else {
             sbufReadData(src, sample, sizeof(sample));
-            ret = externalPoseMspReceive(sample, micros()) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+            const timeUs_t receivedAt = micros();
+#ifdef USE_FLOW_COLD_START
+            const flowBootSource_e source = cmdMSP == MSP2_INDI_VIO_POSE ? FLOW_BOOT_VIO : FLOW_BOOT_MOCAP;
+            if (!externalPoseValid(sample)) {
+                return MSP_RESULT_ERROR;
+            }
+            if (!flowPositionSelect(source, receivedAt)) {
+                // One-byte reply identifies the locked source. No external sample was accepted.
+                sbufWriteU8(dst, flowPositionGet()->source);
+                return MSP_RESULT_ACK;
+            }
+#endif
+            ret = externalPoseMspReceive(sample, receivedAt) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
         }
 #if defined(USE_EKF) && defined(USE_EKF_BENCH_RECOVERY)
     } else if (cmdMSP == MSP2_INDI_BENCH_FIXTURE_RECOVERY) {
@@ -4378,6 +4397,30 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
 #ifdef USE_MTF01P
+#ifdef USE_FLOW_COLD_START
+    } else if (cmdMSP == MSP2_INDI_BOOT_PREFERENCE) {
+        if (sbufBytesRemaining(src) != 1 || ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t preferred = sbufReadU8(src);
+        if (preferred < FLOW_BOOT_MOCAP || preferred > FLOW_BOOT_FLOW) {
+            return MSP_RESULT_ERROR;
+        }
+        flowPositionPrefer(preferred);
+        sbufWriteU8(dst, flowPositionGet()->preferred);
+    } else if (cmdMSP == MSP2_INDI_FLOW_POSITION) {
+        if (sbufBytesRemaining(src)) {
+            return MSP_RESULT_ERROR;
+        }
+        const flowPosition_t *local = flowPositionGet();
+        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, flowPositionFresh(micros()));
+        sbufWriteU8(dst, local->source);
+        sbufWriteU8(dst, local->preferred);
+        sbufWriteU32(dst, local->lastGoodUs);
+        sbufWriteData(dst, local->pos.A, sizeof(local->pos.A));
+        sbufWriteData(dst, local->vel.A, sizeof(local->vel.A));
+#endif
     } else if (cmdMSP == MSP2_INDI_MTF01P_STATUS) {
         if (sbufBytesRemaining(src)) {
             return MSP_RESULT_ERROR;

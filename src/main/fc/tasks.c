@@ -90,6 +90,9 @@
 #include "msp/msp_serial.h"
 #ifdef USE_MTF01P
 #include "io/mtf01p.h"
+#ifdef USE_FLOW_COLD_START
+#include "flight/flow_position.h"
+#endif
 #endif
 
 #include "osd/osd.h"
@@ -590,6 +593,9 @@ void tasksInit(void)
         && flowConfig->identifier >= SERIAL_PORT_USART1 && flowConfig->identifier <= SERIAL_PORT_USART8) {
         mtf01pPort = openSerialPort(flowConfig->identifier, FUNCTION_MTF01P, NULL, NULL, 115200, MODE_RX, SERIAL_NOT_INVERTED);
     }
+#ifdef USE_FLOW_COLD_START
+    flowPositionInit(micros());
+#endif
     mtf01pInit(mtf01pPort ? mtf01pPort->identifier : MTF01P_NO_PORT);
     setTaskEnabled(TASK_MTF01P, mtf01pPort != NULL);
 #endif

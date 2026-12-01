@@ -50,6 +50,9 @@ sdcard_sdio_unittest_DEFINES := \
         DMA_Stream_TypeDef=DMA_Channel_TypeDef \
         SDCARD_SDIO_DMA_OPT=0
 
+flow_position_unittest_SRC := $(USER_DIR)/flight/flow_position.c
+flow_position_unittest_DEFINES := USE_FLOW_COLD_START=
+
 mtf01p_unittest_SRC := \
         $(USER_DIR)/io/mtf01p.c \
         $(USER_DIR)/common/crc.c \
