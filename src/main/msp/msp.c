@@ -4371,6 +4371,23 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
             const bool predicting = false;
             const uint8_t telemetryVersion = 2;
 #endif
+#ifdef USE_FLOW_COLD_START
+            if (flowPositionGet()->source == FLOW_BOOT_FLOW) {
+                const bool usable = flowPositionUsable(now);
+                const bool aided = usable && flowPositionFresh(now);
+                const uint8_t flowFlags = 16 | (usable ? 1 | 2 | 4 : 0) | (usable && !aided ? 8 : 0);
+                const float emptyFlow[3] = {0};
+                sbufWriteU32(dst, now);
+                sbufWriteU8(dst, 4); // v4 identifies local flow, independent of external pose state.
+                sbufWriteU8(dst, extPosState);
+                sbufWriteU8(dst, flowFlags);
+                sbufWriteData(dst, usable ? flowPositionGet()->pos.A : emptyFlow, sizeof(emptyFlow));
+                sbufWriteData(dst, usable ? position : emptyFlow, sizeof(emptyFlow));
+                sbufWriteData(dst, usable ? velocity : emptyFlow, sizeof(emptyFlow));
+                reply->result = MSP_RESULT_ACK;
+                return MSP_RESULT_ACK;
+            }
+#endif
             const bool ekfValid = ekf_initialized && (predicting || extPosState != EXT_POS_NO_SIGNAL) &&
                 externalPoseMspCount != 0 && cmpTimeUs(now, externalPoseMspLastRx) < EXT_POS_TIMEOUT_US &&
                 isfinite(ekf[0]) && isfinite(ekf[1]) && isfinite(ekf[2]);

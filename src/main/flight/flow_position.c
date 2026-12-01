@@ -13,6 +13,17 @@
 static flowPosition_t state;
 static uint32_t lastFrame, previousUs, warmupUs;
 static bool haveFrame, warming, windowExpired;
+// Local position and velocity are estimated independently on each NED axis.
+typedef struct { float pp, pv, vv; } axisCovariance_t;
+static axisCovariance_t cov[3];
+static bool originSet, propagating, qualified;
+static uint32_t estimateTimeUs, lastQualifiedUs;
+#define MAX_COAST_US 250000u
+#define REACQUIRE_US 30000u
+#define FLOW_VELOCITY_VAR (.12f * .12f)
+#define HEIGHT_VAR (.025f * .025f)
+// Continuous white acceleration noise density squared, in m^2/s^3.
+#define ACCEL_NOISE_PSD 2.25f
 static uint32_t bootTimeUs;
 #define EXTERNAL_STARTUP_US 90000000u
 static float originHeight, previousHeight, previousRollRate, previousPitchRate;
@@ -21,7 +32,11 @@ void flowPositionInit(uint32_t now)
 {
     state = (flowPosition_t){0};
     haveFrame = warming = windowExpired = false;
-    bootTimeUs = now;
+    originSet = propagating = qualified = false;
+    estimateTimeUs = lastQualifiedUs = bootTimeUs = now;
+    for (unsigned i = 0; i < 3; ++i) {
+        cov[i] = (axisCovariance_t){ .pp = HEIGHT_VAR, .vv = 1.f };
+    }
     warmupUs = 0;
 }
 
@@ -33,6 +48,51 @@ const flowPosition_t *flowPositionGet(void)
 bool flowPositionFresh(uint32_t now)
 {
     return state.source == FLOW_BOOT_FLOW && state.valid && (uint32_t)(now - state.lastGoodUs) <= MAX_AGE_US;
+}
+
+bool flowPositionUsable(uint32_t now)
+{
+    return state.source == FLOW_BOOT_FLOW && qualified && propagating &&
+        (uint32_t)(now - lastQualifiedUs) <= MAX_COAST_US;
+}
+
+static void predict(const fp_vector_t *accel, float dt)
+{
+    const float dt2 = dt * dt;
+    for (unsigned i = 0; i < 3; i++) {
+        axisCovariance_t *c = &cov[i];
+        state.pos.A[i] += state.vel.A[i] * dt + .5f * accel->A[i] * dt2;
+        state.vel.A[i] += accel->A[i] * dt;
+        c->pp += 2.f * dt * c->pv + dt2 * c->vv + ACCEL_NOISE_PSD * dt2 * dt / 3.f;
+        c->pv += dt * c->vv + .5f * ACCEL_NOISE_PSD * dt2;
+        c->vv += ACCEL_NOISE_PSD * dt;
+    }
+}
+
+static void correctVelocity(unsigned axis, float measured)
+{
+    axisCovariance_t *c = &cov[axis];
+    const float variance = c->vv + FLOW_VELOCITY_VAR;
+    const float kp = c->pv / variance, kv = c->vv / variance;
+    const float innovation = measured - state.vel.A[axis];
+    state.pos.A[axis] += kp * innovation;
+    state.vel.A[axis] += kv * innovation;
+    c->pp = fmaxf(0.f, c->pp - kp * c->pv);
+    c->pv *= FLOW_VELOCITY_VAR / variance;
+    c->vv *= FLOW_VELOCITY_VAR / variance;
+}
+
+static void correctHeight(float z)
+{
+    axisCovariance_t *c = &cov[2];
+    const float variance = c->pp + HEIGHT_VAR;
+    const float kp = c->pp / variance, kv = c->pv / variance;
+    const float innovation = z - state.pos.V.Z;
+    state.pos.V.Z += kp * innovation;
+    state.vel.V.Z += kv * innovation;
+    c->vv = fmaxf(0.f, c->vv - kv * c->pv);
+    c->pv *= HEIGHT_VAR / variance;
+    c->pp *= HEIGHT_VAR / variance;
 }
 
 static void finishStartupWindow(uint32_t now)
@@ -74,14 +134,31 @@ bool flowPositionSelect(flowBootSource_e source, uint32_t now)
 
 void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const mtf01pStatus_t *sensor, uint8_t flags, const fp_rotationMatrix_t *r,
-    float rollRate, float pitchRate)
+    float rollRate, float pitchRate, const fp_vector_t *accelNed)
 {
     finishStartupWindow(now);
     if (state.source != FLOW_BOOT_FLOW && !(state.source == FLOW_BOOT_WAIT && windowExpired)) {
         return;
     }
-    if (!attitudeReady || (uint32_t)(now - state.lastGoodUs) > MAX_AGE_US) {
+    const uint32_t elapsedUs = now - estimateTimeUs;
+    estimateTimeUs = now;
+    const bool imuReady = attitudeReady && isfinite(accelNed->V.X) &&
+        isfinite(accelNed->V.Y) && isfinite(accelNed->V.Z);
+    if (!imuReady || elapsedUs > MAX_AGE_US ||
+        (qualified && now - lastQualifiedUs > MAX_COAST_US) ||
+        (propagating && now - state.lastGoodUs > MAX_COAST_US)) {
+        propagating = qualified = false;
         state.valid = warming = false;
+        warmupUs = 0;
+    }
+    if (propagating) {
+        predict(accelNed, elapsedUs * 1e-6f);
+    }
+    if (now - previousUs > MAX_AGE_US) {
+        warming = false;
+    }
+    if (state.valid && now - state.lastGoodUs > MAX_AGE_US) {
+        state.valid = false;
         warmupUs = 0;
     }
     const mtf01pSample_t *flow = &sensor->flow;
@@ -94,7 +171,7 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const float down = r->m[2][2];
     const uint8_t needed = MTF01P_RANGE_VALID | MTF01P_FLOW_FRESH | MTF01P_FLOW_INTERVAL_OK
         | MTF01P_FLOW_QUALITY_OK | MTF01P_FLOW_RANGE_OK;
-    if (!attitudeReady || (flags & needed) != needed || !sensor->range.quality
+    if (!imuReady || (flags & needed) != needed || !sensor->range.quality
         || now - sensor->range.receivedAtUs > MAX_AGE_US || now - flow->receivedAtUs > MAX_AGE_US
         || flow->intervalUs < 4000 || flow->intervalUs > 25000 || !(down >= MIN_COS_TILT)
         || !isfinite(rollRate) || !isfinite(pitchRate)) {
@@ -116,36 +193,69 @@ void flowPositionUpdate(uint32_t now, bool attitudeReady,
     if (!(forward*forward + right*right <= sq(MAX_TRANSLATION_RATE*range))) {
         return;
     }
-    if (!warming) {
-        originHeight = height;
-        state.pos = state.vel = (fp_vector_t){0};
+    if (!continuous) {
+        // Prime timing for an adjacent pair. An isolated frame supplies no new velocity.
+        previousUs = flow->receivedAtUs;
+        previousHeight = height;
+        previousRollRate = rollRate;
+        previousPitchRate = pitchRate;
         warming = true;
+        if (!state.valid) {
+            warmupUs = 0;
+        }
+        return;
     }
-    if (continuous) {
-        // The range derivative supplies world vertical speed. Complete the
-        // missing body-Z velocity before rotating the tangential components.
-        const float alpha = dt / (.07f + dt);
-        const float vz = (previousHeight - height) / dt;
-        const float bodyDown = (vz - r->m[2][0]*forward - r->m[2][1]*right) / down;
-        for (unsigned i = 0; i < 3; i++) {
-            const float v = i == 2 ? vz : r->m[i][0]*forward + r->m[i][1]*right + r->m[i][2]*bodyDown;
-            state.vel.A[i] += alpha * (v - state.vel.A[i]);
-            if (i < 2) {
-                state.pos.A[i] += dt*v;
+    const float vz = (previousHeight - height) / dt;
+    const float bodyDown = (vz - r->m[2][0]*forward - r->m[2][1]*right) / down;
+    float measured[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        measured[i] = r->m[i][0]*forward + r->m[i][1]*right + r->m[i][2]*bodyDown;
+    }
+    // While coasting, require recovered observations to agree with the inertial track.
+    if (qualified && !state.valid) {
+        const float dz = originHeight - height - state.pos.V.Z;
+        if (dz*dz > 25.f * (cov[2].pp + HEIGHT_VAR)) {
+            return;
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            const float dv = measured[i] - state.vel.A[i];
+            if (dv*dv > 25.f * (cov[i].vv + FLOW_VELOCITY_VAR)) {
+                return;
             }
         }
-        if (warmupUs < WARMUP_US) {
-            warmupUs += flow->intervalUs;
-        }
-    } else if (!state.valid) {
-        warmupUs = 0;
     }
-    state.pos.V.Z = originHeight - height;
+    if (!originSet) {
+        originHeight = height;
+        originSet = true;
+    }
+    if (!propagating) {
+        // There is no horizontal position observation after an unbridged gap.
+        // Restart the velocity prior at rest with high uncertainty, retaining XY.
+        for (unsigned i = 0; i < 3; ++i) {
+            state.vel.A[i] = 0.f;
+            cov[i].pv = 0.f;
+            cov[i].vv = 1.f;
+        }
+        state.pos.V.Z = originHeight - height;
+        cov[2].pp = HEIGHT_VAR;
+        propagating = true;
+    }
+    correctHeight(originHeight - height);
+    for (unsigned i = 0; i < 2; ++i) {
+        correctVelocity(i, measured[i]);
+    }
+    if (warmupUs < WARMUP_US) {
+        warmupUs += flow->intervalUs;
+    }
     state.lastGoodUs = previousUs = flow->receivedAtUs;
     previousHeight = height;
     previousRollRate = rollRate;
     previousPitchRate = pitchRate;
-    state.valid = warmupUs >= WARMUP_US;
+    state.valid = warmupUs >= (qualified ? REACQUIRE_US : WARMUP_US);
+    if (state.valid) {
+        qualified = true;
+        lastQualifiedUs = state.lastGoodUs;
+    }
     if (state.valid && state.source == FLOW_BOOT_WAIT) {
         state.source = FLOW_BOOT_FLOW;
     }

@@ -216,7 +216,7 @@ void updatePosCtl(timeUs_t current) {
     const bool armed = ARMING_FLAG(ARMED);
     bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
 #ifdef USE_FLOW_COLD_START
-    const bool usingLocalFlow = flowPositionFresh(current);
+    const bool usingLocalFlow = flowPositionUsable(current);
     if (usingLocalFlow && selected) {
         timeInDeadreckoning = cmpTimeUs(current, flowPositionGet()->lastGoodUs);
         haveFix = true;
@@ -224,7 +224,11 @@ void updatePosCtl(timeUs_t current) {
     // External trajectory/setpoint coordinates have no common origin with optical flow.
     forceFallback = usingLocalFlow && (!selected || !armed);
 #endif
-    const bool canCapture = haveFix && timeInDeadreckoning <= EXT_POS_TIMEOUT_US / 2;
+    const bool canCapture = haveFix && timeInDeadreckoning <= EXT_POS_TIMEOUT_US / 2
+#ifdef USE_FLOW_COLD_START
+        && (!usingLocalFlow || flowPositionFresh(current))
+#endif
+        ;
     const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix);
 #ifdef USE_LEGACY_PID_POSITION
     if (!selected || !armed) {

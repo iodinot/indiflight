@@ -487,10 +487,16 @@ void updateEkf(timeUs_t currentTimeUs) {
 
 #ifdef USE_FLOW_COLD_START
     const flowPosition_t *flow = flowPositionGet();
-    flowPositionUpdate(currentTimeUs, imuHasFlowAttitude(),
-        mtf01pGetStatus(), mtf01pGetFlags(), &rMat,
-        DEGREES_TO_RADIANS(gyro.gyroADCf[0]), DEGREES_TO_RADIANS(gyro.gyroADCf[1]));
-    if (flowPositionFresh(currentTimeUs) && extPosState == EXT_POS_NO_SIGNAL) {
+    if (flow->source == FLOW_BOOT_FLOW || flow->source == FLOW_BOOT_WAIT) {
+        const float scale = GRAVITYf * acc.dev.acc_1G_rec;
+        fp_vector_t accel = { .A = {acc.accADCf[0] * scale, acc.accADCf[1] * scale, acc.accADCf[2] * scale} };
+        rotate_vector_with_rotationMatrix(&accel, &rMat);
+        accel.V.Z += GRAVITYf;
+        flowPositionUpdate(currentTimeUs, imuHasFlowAttitude() && scale > 0.f,
+            mtf01pGetStatus(), mtf01pGetFlags(), &rMat,
+            DEGREES_TO_RADIANS(gyro.gyroADCf[0]), DEGREES_TO_RADIANS(gyro.gyroADCf[1]), &accel);
+    }
+    if (flowPositionUsable(currentTimeUs) && extPosState == EXT_POS_NO_SIGNAL) {
         setPositionState(flow->pos, flow->vel);
     }
 #endif

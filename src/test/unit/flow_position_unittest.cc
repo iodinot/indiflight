@@ -8,6 +8,7 @@ class FlowPosition : public testing::Test {
 protected:
     mtf01pStatus_t sensor{};
     fp_rotationMatrix_t r{};
+    fp_vector_t accel{};
     uint32_t now = 300000;
     void SetUp() override {
         flowPositionInit(now);
@@ -26,7 +27,7 @@ protected:
         update(flags,p,q);
     }
     void update(uint8_t flags=63, float p=0.f, float q=0.f) {
-        flowPositionUpdate(now,true,&sensor,flags,&r,p,q);
+        flowPositionUpdate(now,true,&sensor,flags,&r,p,q,&accel);
     }
     void warm() { for (int i=0; i<23; i++) step(); }
 };
@@ -43,10 +44,14 @@ TEST_F(FlowPosition, NeedFreshContinuousFlowAndUsableRange) {
 }
 TEST_F(FlowPosition, BodyAxesAndNoDoubleIntegration) {
     warm();
+    // Allow the filtered velocity to settle after the synthetic step, then
+    // measure exactly one second of travel and retain the original axis tolerances.
+    for (int i=0;i<20;i++) step(-5,5);
+    const auto start=flowPositionGet()->pos;
     for (int i=0;i<100;i++) step(-5,5);
     auto pos=flowPositionGet()->pos;
-    EXPECT_NEAR(pos.V.X,.564f,.002f);
-    EXPECT_NEAR(pos.V.Y,.467f,.002f);
+    EXPECT_NEAR(pos.V.X-start.V.X,.564f,.002f);
+    EXPECT_NEAR(pos.V.Y-start.V.Y,.467f,.002f);
     update(); EXPECT_FLOAT_EQ(pos.V.X,flowPositionGet()->pos.V.X);
 }
 TEST_F(FlowPosition, HeadingRotatesBodyVelocityAndHeightIsDown) {
@@ -97,6 +102,74 @@ TEST_F(FlowPosition, NoPrimaryAtDeadlineSelectsFlowAndRejectsLatePrimary) {
     now+=60000; update(0); EXPECT_FALSE(flowPositionFresh(now));
     EXPECT_FALSE(flowPositionSelect(FLOW_BOOT_MOCAP,now)); EXPECT_FALSE(flowPositionSelect(FLOW_BOOT_VIO,now));
     flowPositionInit(now); EXPECT_TRUE(flowPositionSelect(FLOW_BOOT_VIO,now));
+}
+TEST_F(FlowPosition, GroundThenLiftKeepsFirstObservableHeightDatum) {
+    for (int i=0;i<80;i++) step(0,0,0);
+    EXPECT_FALSE(flowPositionUsable(now));
+    warm();
+    ASSERT_TRUE(flowPositionFresh(now));
+    EXPECT_FLOAT_EQ(flowPositionGet()->pos.V.Z,0.f);
+    sensor.range.value[0]=700;
+    for (int i=0;i<60;i++) step();
+    EXPECT_NEAR(flowPositionGet()->pos.V.Z,-.2f,.004f);
+}
+TEST_F(FlowPosition, ShortGapPredictsAccelerationAndKeepsOrigin) {
+    warm();
+    for(int i=0;i<100;i++) step(-5,5);
+    const auto before=*flowPositionGet();
+    accel.V.X=1.f;
+    for(int i=0;i<10;i++) step(0,0,0);
+    ASSERT_FALSE(flowPositionFresh(now));
+    ASSERT_TRUE(flowPositionUsable(now));
+    EXPECT_NEAR(flowPositionGet()->vel.V.X,before.vel.V.X+.1f,.0002f);
+    EXPECT_NEAR(flowPositionGet()->pos.V.X,before.pos.V.X+before.vel.V.X*.1f+.005f,.0002f);
+    accel.V.X=0.f;
+    for(int i=0;i<5;i++) step(-5,5);
+    EXPECT_TRUE(flowPositionFresh(now));
+    EXPECT_GT(flowPositionGet()->pos.V.X,before.pos.V.X);
+}
+TEST_F(FlowPosition, LongGapFreezesXYAndReacquiresWithoutHeightReset) {
+    warm();
+    sensor.range.value[0]=700;
+    for (int i=0;i<100;i++) step(-5,5);
+    for (int i=0;i<30;i++) step(0,0,0);
+    ASSERT_FALSE(flowPositionUsable(now));
+    const auto frozen=flowPositionGet()->pos;
+    EXPECT_GT(frozen.V.X,.5f);
+    for (int i=0;i<200;i++) step(0,0,0);
+    EXPECT_FLOAT_EQ(frozen.V.X,flowPositionGet()->pos.V.X);
+    sensor.range.value[0]=900;
+    step();
+    EXPECT_FALSE(flowPositionUsable(now));
+    EXPECT_FLOAT_EQ(frozen.V.X,flowPositionGet()->pos.V.X);
+    warm();
+    EXPECT_TRUE(flowPositionFresh(now));
+    EXPECT_NEAR(flowPositionGet()->pos.V.Z,-.4f,.001f);
+}
+TEST_F(FlowPosition, RejectedRecoveryFramesCannotExtendPrediction) {
+    warm();
+    for(int i=0;i<7;i++) step(0,0,0);
+    sensor.range.value[0]=1800;
+    for(int i=0;i<17;i++) step();
+    EXPECT_TRUE(flowPositionUsable(now));
+    EXPECT_FALSE(flowPositionFresh(now));
+    for(int i=0;i<3;i++) step();
+    EXPECT_FALSE(flowPositionUsable(now));
+}
+TEST_F(FlowPosition, IsolatedFramesCannotKeepHoldActive) {
+    warm();
+    for (int i=0;i<20;i++) { step(0,0,0); step(); }
+    EXPECT_FALSE(flowPositionFresh(now));
+    EXPECT_FALSE(flowPositionUsable(now));
+    warm();
+    EXPECT_TRUE(flowPositionFresh(now));
+}
+TEST_F(FlowPosition, InvalidAccelerationStopsPrediction) {
+    warm();
+    accel.V.X=NAN;
+    step();
+    EXPECT_FALSE(flowPositionUsable(now));
+    EXPECT_TRUE(isfinite(flowPositionGet()->pos.V.X));
 }
 TEST_F(FlowPosition, PrimaryMayArriveAfterDeadlineWhileFlowIsUnusable) {
     flowPositionInit(now); now+=90500000;
