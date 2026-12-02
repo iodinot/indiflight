@@ -4481,6 +4481,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
             ret = MSP_RESULT_ERROR;
         }
 #endif
+#ifdef USE_VISUAL_FEATURE
+    } else if (cmdMSP == MSP2_INDI_VISUAL_FEATURE) {
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !visualFeatureReceive(src, dst, micros())) {
+            ret = MSP_RESULT_ERROR;
+        }
+#endif
 #ifdef USE_POLICY_OBSERVATION
     } else if (cmdMSP == MSP2_INDI_POLICY_SET_GOAL) {
         if (!mspPostProcessFn || srcDesc < 0

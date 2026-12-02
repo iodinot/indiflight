@@ -67,7 +67,12 @@ typedef enum {
     MSP_PENDING_BOOTLOADER_FLASH,
 } mspPendingSystemRequest_e;
 
+#ifdef USE_VISUAL_FEATURE
+#include "flight/visual_feature.h"
+#define MSP_PORT_INBUF_SIZE VISUAL_FEATURE_BYTES
+#else
 #define MSP_PORT_INBUF_SIZE 192
+#endif
 #define MSP_PORT_OUTBUF_SIZE_MIN 400
 
 #ifdef USE_FLASHFS
