@@ -90,8 +90,38 @@ volatile uint32_t UserTxBufPtrOut = 0; /* Increment this pointer or roll it back
 
 static uint32_t lastBuffsize;
 
+#ifdef USE_VISUAL_FEATURE
+// USB FS delivers one 64-byte transaction at a time. Keep the endpoint armed
+// until the software FIFO lacks space for one maximum-size OUT transaction.
+#define CDC_RX_FIFO_SIZE 1024u
+static uint8_t rxFifo[CDC_RX_FIFO_SIZE];
+static volatile uint32_t rxHead, rxTail;
+static volatile bool rxPaused;
+
+static void rxRearmIfSpace(void)
+{
+    const uint32_t packet = USBD_Device.dev_speed == USBD_SPEED_HIGH
+        ? CDC_DATA_HS_MAX_PACKET_SIZE : CDC_DATA_FS_MAX_PACKET_SIZE;
+    if (rxPaused && CDC_RX_FIFO_SIZE - (rxHead - rxTail) >= packet) {
+        rxPaused = USBD_CDC_ReceivePacket(&USBD_Device) != USBD_OK;
+    }
+}
+
+static void resetRx(void)
+{
+    rxHead = rxTail = 0;
+    rxPaused = false;
+}
+#else
 uint32_t rxAvailable = 0;
 uint8_t* rxBuffPtr = NULL;
+
+static void resetRx(void)
+{
+    rxAvailable = 0;
+    rxBuffPtr = NULL;
+}
+#endif
 
 /* TIM handler declaration */
 TIM_HandleTypeDef  TimHandle;
@@ -151,8 +181,7 @@ static int8_t CDC_Itf_Init(void)
   UserTxBufPtrIn = 0;
   UserTxBufPtrOut = 0;
   lastBuffsize = 0;
-  rxAvailable = 0;
-  rxBuffPtr = NULL;
+  resetRx();
 
   /*##-5- Set Application Buffers ############################################*/
   USBD_CDC_SetTxBuffer(&USBD_Device, (uint8_t *)UserTxBuffer, 0);
@@ -180,8 +209,7 @@ static int8_t CDC_Itf_DeInit(void)
   // The USB middleware clears pCDC_ClassData after this callback.
   HAL_TIM_Base_Stop_IT(&TimHandle);
   __HAL_TIM_CLEAR_FLAG(&TimHandle, TIM_FLAG_UPDATE);
-  rxAvailable = 0;
-  rxBuffPtr = NULL;
+  resetRx();
   return (USBD_OK);
 }
 
@@ -326,6 +354,15 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
   */
 static int8_t CDC_Itf_Receive(uint8_t* Buf, uint32_t *Len)
 {
+#ifdef USE_VISUAL_FEATURE
+    uint32_t head = rxHead;
+    for (uint32_t i = 0; i < *Len; i++) {
+        rxFifo[head++ & (CDC_RX_FIFO_SIZE - 1)] = Buf[i];
+    }
+    rxHead = head;
+    rxPaused = true;
+    rxRearmIfSpace();
+#else
     rxAvailable = *Len;
     rxBuffPtr = Buf;
     if (!rxAvailable) {
@@ -334,6 +371,7 @@ static int8_t CDC_Itf_Receive(uint8_t* Buf, uint32_t *Len)
         // The USB protocol requires that an empty (0 byte) packet immediately follow.
         USBD_CDC_ReceivePacket(&USBD_Device);
     }
+#endif
     return (USBD_OK);
 }
 
@@ -398,6 +436,20 @@ static void Error_Handler(void)
 uint32_t CDC_Receive_DATA(uint8_t* recvBuf, uint32_t len)
 {
     uint32_t count = 0;
+#ifdef USE_VISUAL_FEATURE
+    ATOMIC_BLOCK(NVIC_BUILD_PRIORITY(1, 0)) {
+        uint32_t tail = rxTail;
+        const uint32_t available = rxHead - tail;
+        count = len < available ? len : available;
+        for (uint32_t i = 0; i < count; i++) {
+            recvBuf[i] = rxFifo[tail++ & (CDC_RX_FIFO_SIZE - 1)];
+        }
+        rxTail = tail;
+        if (rxPaused) {
+            rxRearmIfSpace();
+        }
+    }
+#else
     if ( (rxBuffPtr != NULL))
     {
         while ((rxAvailable > 0) && count < len)
@@ -410,12 +462,17 @@ uint32_t CDC_Receive_DATA(uint8_t* recvBuf, uint32_t len)
                 USBD_CDC_ReceivePacket(&USBD_Device);
         }
     }
+#endif
     return count;
 }
 
 uint32_t CDC_Receive_BytesAvailable(void)
 {
+#ifdef USE_VISUAL_FEATURE
+    return rxHead - rxTail;
+#else
     return rxAvailable;
+#endif
 }
 
 uint32_t CDC_Send_FreeBytes(void)
