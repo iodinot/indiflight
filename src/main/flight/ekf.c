@@ -304,6 +304,22 @@ void ekf_update_delayed(float Z[N_MEASUREMENTS], float t) {
 	}
 }
 
+#ifdef USE_MICOVIO
+void ekfClearDisarmedMicoOrigin(void)
+{
+    if (ARMING_FLAG(ARMED)) return;
+    ekf_initialized = false;
+#ifdef USE_POLICY_OBSERVATION
+    policyFusionTime = (policyTimestamp_t){0};
+#endif
+#ifdef USE_EKF_BENCH_RECOVERY
+    benchActive = benchAllowedNow();
+    benchLocked = benchCoasting = benchFixturePending = false;
+    benchGoodFrames = 0;
+#endif
+}
+#endif
+
 void initEkf(timeUs_t currentTimeUs) {
 	// set ekf parameters
 	ekf_use_phi = ekfConfig()->use_angle_measurements[0];
@@ -341,6 +357,13 @@ void initEkf(timeUs_t currentTimeUs) {
 		extPosNed.att.angles.yaw,
 		0., 0., 0., 0., 0., 0. // acc and gyro biases
 	};
+
+#ifdef USE_MICOVIO
+    if (flowPositionGet()->source == FLOW_BOOT_MICOVIO) {
+        // The first fix after a disarmed reset can arrive during a climb.
+        for (unsigned axis = 0; axis < 3; axis++) X0[3 + axis] = extPosNed.vel.A[axis];
+    }
+#endif
 
 	// sets initial covariance to 1
 	float P_diag0[N_STATES] = {

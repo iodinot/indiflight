@@ -8,6 +8,7 @@ static micoVio_t sensor;
 static uint8_t packet[267]; // 10-byte MAVLink2 header, up to 255 payload bytes and CRC16.
 static unsigned used;
 static uint32_t lastByte;
+static uint8_t lastPoseReset;
 
 const micoVio_t *micoVioStatus(void) { return &sensor; }
 
@@ -42,7 +43,8 @@ static micoEvent_e odometry(const uint8_t *p, unsigned length, uint32_t now)
         sample[6+i]=readFloat(p+20+4*i);
         n+=sample[6+i]*sample[6+i];
     }
-    if (!isfinite(n) || n<.96f || n>1.04f || stamp<=sensor.stamp) return MICO_INVALID;
+    if (!isfinite(n) || n<.96f || n>1.04f ||
+        (sensor.reset == lastPoseReset && stamp <= sensor.stamp)) return MICO_INVALID;
     const float inv=1.f/sqrtf(n);
     for (unsigned i=6;i<10;i++) sample[i]*=inv;
     // Rodrigues form of q * v_body * conjugate(q).
@@ -52,6 +54,7 @@ static micoEvent_e odometry(const uint8_t *p, unsigned length, uint32_t now)
     sample[4]=v[1]+w*ty+z*tx-x*tz;
     sample[5]=v[2]+w*tz+x*ty-y*tx;
     memcpy(sensor.pose,sample,sizeof(sample));
+    lastPoseReset = sensor.reset;
     sensor.stamp=stamp;
     sensor.lastPoseUs=now;
     return MICO_POSE;

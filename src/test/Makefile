@@ -50,6 +50,18 @@ sdcard_sdio_unittest_DEFINES := \
         DMA_Stream_TypeDef=DMA_Channel_TypeDef \
         SDCARD_SDIO_DMA_OPT=0
 
+micovio_recovery_unittest_SRC := \
+        $(USER_DIR)/io/micovio.c \
+        $(USER_DIR)/io/external_pos.c \
+        $(USER_DIR)/flight/ekf.c \
+        $(USER_DIR)/flight/ekf_calc.c \
+        $(USER_DIR)/flight/flow_position.c \
+        $(USER_DIR)/common/maths.c
+micovio_recovery_unittest_DEFINES := USE_MICOVIO= USE_FLOW_COLD_START= USE_POLICY_OBSERVATION= \
+        USE_EKF= USE_GPS_PI= USE_TELEMETRY_PI= USE_ACC= USE_GYRO= USE_EKF_BENCH_RECOVERY= \
+        DEFAULT_EKF_USE_ATTITUDE_ESTIMATE=1 DEFAULT_EKF_USE_POSITION_ESTIMATE=1
+micovio_recovery_unittest_INCLUDE_DIRS := $(ROOT)/lib/main/MAVLink $(ROOT)/lib/main/pi-protocol/src
+
 flow_position_unittest_SRC := $(USER_DIR)/flight/flow_position.c
 flow_position_unittest_DEFINES := USE_FLOW_COLD_START=
 

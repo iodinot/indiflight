@@ -69,6 +69,9 @@
 #include "flight/imu.h"
 #ifdef USE_FLOW_COLD_START
 #include "flight/flow_position.h"
+#ifdef USE_MICOVIO
+#include "flight/ekf.h"
+#endif
 #endif
 #include "flight/mixer.h"
 #include "flight/mixer_init.h"
@@ -1111,6 +1114,14 @@ void processRxModes(timeUs_t currentTimeUs)
 #endif
                 ;
             if (havePositionSource
+#ifdef USE_MICOVIO
+                && (flowPositionGet()->source != FLOW_BOOT_MICOVIO ||
+                    (ekf_initialized
+#ifdef USE_EKF_BENCH_RECOVERY
+                    && !ekfBenchWithholdsVision()
+#endif
+                    ))
+#endif
 #ifdef USE_LEGACY_PID_POSITION
                 && (!FLIGHT_MODE(PID_MODE) || posCtlCanCaptureLocalHold(currentTimeUs))
 #endif

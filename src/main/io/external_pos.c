@@ -24,6 +24,9 @@
 
 #include "pi-messages.h"
 #include "external_pos.h"
+#ifdef USE_MICOVIO
+#include "flight/ekf.h"
+#endif
 #ifdef USE_FLOW_COLD_START
 #include "flight/flow_position.h"
 #endif
@@ -100,24 +103,63 @@ bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs
 }
 
 #ifdef USE_MICOVIO
-void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t now, uint8_t reset)
+// After ground tracking loss, the next origin may appear only after ANGLE takeoff.
+#define MICO_GROUND_LOSS_US 1000000U
+#define MICO_RECOVERY_FRAMES 5
+static enum { MICO_FIRST_FIX, MICO_TRACKING, MICO_ORIGIN_BLOCKED, MICO_WAIT_FIX } micoState;
+static uint8_t micoCounter, micoGoodFrames;
+static timeUs_t micoGoodAt;
+
+static void prepareMicoOrigin(timeUs_t now)
 {
-    static bool originSet, changed;
-    static uint8_t origin;
-    if (!externalPoseValid(values) || !flowPositionSelectMico(now)) return;
-    if (originSet && reset != origin) changed = true;
-    if (changed) {
-        mspPoseSeen = false;
-        return;
-    }
-    origin = reset;
-    originSet = true;
-    storeExternalPose(values, now);
+    if (ARMING_FLAG(ARMED) || flowPositionGet()->source != FLOW_BOOT_MICOVIO) return;
+    if (micoState != MICO_ORIGIN_BLOCKED &&
+        !(micoState == MICO_TRACKING && now - acceptedPoseTime >= MICO_GROUND_LOSS_US)) return;
+
+    mspPoseSeen = false;
+    activeExternalPose = NULL;
+    extPosState = EXT_POS_NO_SIGNAL;
+    posSetpointState = EXT_POS_NO_SIGNAL;
+    micoGoodFrames = 0;
+    micoState = MICO_WAIT_FIX;
+    ekfClearDisarmedMicoOrigin();
 }
 
 void externalPoseMicoUnavailable(void)
 {
-    if (flowPositionGet()->source == FLOW_BOOT_MICOVIO) mspPoseSeen = false;
+    if (flowPositionGet()->source == FLOW_BOOT_MICOVIO) {
+        micoGoodFrames = 0;
+        mspPoseSeen = false;
+    }
+}
+
+void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t now, uint8_t reset)
+{
+    if (!externalPoseValid(values) || !flowPositionSelectMico(now)) return;
+    if (micoState == MICO_TRACKING && reset != micoCounter) {
+        micoState = MICO_ORIGIN_BLOCKED;
+        extPosState = EXT_POS_NO_SIGNAL;
+        activeExternalPose = NULL;
+        externalPoseMicoUnavailable();
+    }
+    prepareMicoOrigin(now);
+    if (micoState == MICO_ORIGIN_BLOCKED) return;
+    if (micoState == MICO_WAIT_FIX) {
+        if (ARMING_FLAG(ARMED) && (!FLIGHT_MODE(ANGLE_MODE) ||
+                FLIGHT_MODE(POSITION_MODE | VELOCITY_MODE | GPS_RESCUE_MODE))) {
+            micoGoodFrames = 0;
+            return;
+        }
+        if (reset != micoCounter || now - micoGoodAt >= EXT_POS_TIMEOUT_US / 2) {
+            micoGoodFrames = 0;
+        }
+        micoCounter = reset;
+        micoGoodAt = now;
+        if (++micoGoodFrames < MICO_RECOVERY_FRAMES) return;
+    }
+    micoCounter = reset;
+    micoState = MICO_TRACKING;
+    storeExternalPose(values, now);
 }
 
 timeUs_t externalPoseAcceptedAt(void) { return acceptedPoseTime; }
@@ -166,6 +208,10 @@ void getExternalPos(timeUs_t current) {
     }
 #endif
 
+#ifdef USE_MICOVIO
+    // Also runs while the UART is silent or sending only unusable odometry.
+    prepareMicoOrigin(current);
+#endif
     checkNewPos();
 
     switch (extPosState) {
