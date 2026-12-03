@@ -90,7 +90,7 @@ bool columnSlice(columnWork_t *w, columnState_t *s, unsigned slice)
         for (unsigned i=0; i<4; i++) {
             float hover = tanhf(affine(head, hover_action_head_2_weight, hover_action_head_2_bias, i, 32) + hover_trim_logit[i]);
             float base = fmaxf(.0001f, fminf(.9999f, (hover+1)*.5f));
-            float residual = 1.8f * tanhf(affine(w->motor, motor_2_weight, motor_2_bias, i, 64));
+            float residual = 1.2f * tanhf(affine(w->motor, motor_2_weight, motor_2_bias, i, 64));
             cmd[i] = sigmoid(logf(base/(1-base)) + residual);
             if (!isfinite(cmd[i])) return false;
         }
