@@ -96,6 +96,11 @@ bool externalPoseValid(const float values[EXT_POSE_MSP_FLOAT_COUNT]);
 bool externalPoseMspReceive(const float sample[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt);
 extern uint32_t externalPoseMspCount;
 extern timeUs_t externalPoseMspLastRx;
+#ifdef USE_MICOVIO
+void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t now, uint8_t reset);
+void externalPoseMicoUnavailable(void);
+timeUs_t externalPoseAcceptedAt(void);
+#endif
 void checkNewPos(void);
 void getExternalPos(timeUs_t current);
 #ifdef USE_VIO_POSE

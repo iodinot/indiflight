@@ -111,6 +111,9 @@
 #include "io/serial.h"
 #ifdef USE_MTF01P
 #include "io/mtf01p.h"
+#ifdef USE_MICOVIO
+#include "io/micovio.h"
+#endif
 #ifdef USE_FLOW_COLD_START
 #include "flight/flow_position.h"
 #endif
@@ -4389,8 +4392,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
                 return MSP_RESULT_ACK;
             }
 #endif
+            bool recentPose = externalPoseMspCount != 0 && cmpTimeUs(now, externalPoseMspLastRx) < EXT_POS_TIMEOUT_US;
+#ifdef USE_MICOVIO
+            if (flowPositionGet()->source == FLOW_BOOT_MICOVIO)
+                recentPose = extPosState != EXT_POS_NO_SIGNAL && now - externalPoseAcceptedAt() < EXT_POS_TIMEOUT_US;
+#endif
             const bool ekfValid = ekf_initialized && (predicting || extPosState != EXT_POS_NO_SIGNAL) &&
-                externalPoseMspCount != 0 && cmpTimeUs(now, externalPoseMspLastRx) < EXT_POS_TIMEOUT_US &&
+                recentPose &&
                 isfinite(ekf[0]) && isfinite(ekf[1]) && isfinite(ekf[2]);
             // After the first external fix, IMU dead reckoning still updates these values on timeout.
             const bool stateAvailable = extLatestMsgTime != 0 &&
@@ -4421,7 +4429,7 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
             return MSP_RESULT_ERROR;
         }
         const uint8_t preferred = sbufReadU8(src);
-        if (preferred < FLOW_BOOT_MOCAP || preferred > FLOW_BOOT_FLOW) {
+        if (preferred < FLOW_BOOT_MOCAP || preferred > FLOW_BOOT_MICOVIO) {
             return MSP_RESULT_ERROR;
         }
         flowPositionPrefer(preferred);
@@ -4438,6 +4446,23 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         sbufWriteU32(dst, local->lastGoodUs);
         sbufWriteData(dst, local->pos.A, sizeof(local->pos.A));
         sbufWriteData(dst, local->vel.A, sizeof(local->vel.A));
+#endif
+#ifdef USE_MICOVIO
+    } else if (cmdMSP == MSP2_INDI_MICOVIO_STATUS) {
+        if (sbufBytesRemaining(src)) return MSP_RESULT_ERROR;
+        const micoVio_t *v = micoVioStatus();
+        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, v->quality);
+        sbufWriteU8(dst, v->reset);
+        sbufWriteU8(dst, v->frame);
+        sbufWriteU8(dst, v->child);
+        sbufWriteU16(dst, v->rangeCm);
+        sbufWriteU32(dst, v->odometry);
+        sbufWriteU32(dst, v->ranges);
+        sbufWriteU32(dst, v->crcErrors);
+        sbufWriteU32(dst, v->invalid);
+        sbufWriteU32(dst, v->lastPoseUs);
+        sbufWriteData(dst, v->pose, sizeof(v->pose));
 #endif
     } else if (cmdMSP == MSP2_INDI_MTF01P_STATUS) {
         if (sbufBytesRemaining(src)) {

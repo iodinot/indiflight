@@ -226,7 +226,7 @@ static void finishStartupWindow(uint32_t now)
 
 bool flowPositionPrefer(flowBootSource_e source)
 {
-    if (source <= FLOW_BOOT_WAIT || source > FLOW_BOOT_FLOW) {
+    if (source <= FLOW_BOOT_WAIT || source > FLOW_BOOT_MICOVIO) {
         return false;
     }
     if (state.preferred == FLOW_BOOT_WAIT && (state.source == FLOW_BOOT_WAIT || state.source == source)) {
@@ -236,6 +236,15 @@ bool flowPositionPrefer(flowBootSource_e source)
         }
     }
     return state.preferred == source;
+}
+
+bool flowPositionSelectMico(uint32_t now)
+{
+    finishStartupWindow(now);
+    if (state.source == FLOW_BOOT_WAIT && (state.preferred == FLOW_BOOT_MICOVIO || windowExpired)) {
+        state.source = FLOW_BOOT_MICOVIO;
+    }
+    return state.source == FLOW_BOOT_MICOVIO;
 }
 
 // A selected source remains selected through outages, disarm and USB reconnection.

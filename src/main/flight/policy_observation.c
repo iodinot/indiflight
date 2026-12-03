@@ -92,6 +92,10 @@ static selectedEstimate_t readEstimate(timeUs_t now)
         policyTimestampRecord(&poseTime, externalPoseMspLastRx);
     }
     e.poseAge = policyTimestampAge(&poseTime, now);
+#ifdef USE_MICOVIO
+    if (e.source == FLOW_BOOT_MICOVIO && extPosState != EXT_POS_NO_SIGNAL)
+        e.poseAge = now - externalPoseAcceptedAt();
+#endif
     e.initialized = ekf_initialized;
     if (!e.initialized) {
         return e;

@@ -57,6 +57,7 @@ ext_pos_state_t posSetpointState = EXT_POS_NO_SIGNAL;
 
 static pi_EXTERNAL_POSE_t mspPose;
 static bool mspPoseSeen;
+static timeUs_t acceptedPoseTime;
 static const pi_EXTERNAL_POSE_t *activeExternalPose;
 uint32_t externalPoseMspCount;
 timeUs_t externalPoseMspLastRx;
@@ -72,7 +73,7 @@ bool externalPoseValid(const float values[EXT_POSE_MSP_FLOAT_COUNT])
     return norm2 >= 0.96f && norm2 <= 1.04f;
 }
 
-bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
+static bool storeExternalPose(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
 {
     if (!externalPoseValid(values)) {
         return false;
@@ -85,16 +86,47 @@ bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs
         .body_qi = invNorm * values[6], .body_qx = invNorm * values[7],
         .body_qy = invNorm * values[8], .body_qz = invNorm * values[9],
     };
-    externalPoseMspLastRx = receivedAt;
-    externalPoseMspCount++;
+    acceptedPoseTime = receivedAt;
     mspPoseSeen = true;
     return true;
 }
 
+bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt)
+{
+    if (!storeExternalPose(values, receivedAt)) return false;
+    externalPoseMspLastRx = receivedAt;
+    externalPoseMspCount++;
+    return true;
+}
+
+#ifdef USE_MICOVIO
+void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t now, uint8_t reset)
+{
+    static bool originSet, changed;
+    static uint8_t origin;
+    if (!externalPoseValid(values) || !flowPositionSelectMico(now)) return;
+    if (originSet && reset != origin) changed = true;
+    if (changed) {
+        mspPoseSeen = false;
+        return;
+    }
+    origin = reset;
+    originSet = true;
+    storeExternalPose(values, now);
+}
+
+void externalPoseMicoUnavailable(void)
+{
+    if (flowPositionGet()->source == FLOW_BOOT_MICOVIO) mspPoseSeen = false;
+}
+
+timeUs_t externalPoseAcceptedAt(void) { return acceptedPoseTime; }
+#endif
+
 void checkNewPos(void) {
     const timeUs_t now = micros();
     const pi_EXTERNAL_POSE_t *pose = NULL;
-    if (mspPoseSeen && cmpTimeUs(now, externalPoseMspLastRx) >= EXT_POS_TIMEOUT_US) {
+    if (mspPoseSeen && cmpTimeUs(now, acceptedPoseTime) >= EXT_POS_TIMEOUT_US) {
         mspPoseSeen = false;
     }
     if (mspPoseSeen) {

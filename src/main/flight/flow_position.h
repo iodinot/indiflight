@@ -6,7 +6,7 @@
 #include "io/mtf01p.h"
 
 typedef enum {
-    FLOW_BOOT_WAIT, FLOW_BOOT_MOCAP, FLOW_BOOT_VIO, FLOW_BOOT_FLOW,
+    FLOW_BOOT_WAIT, FLOW_BOOT_MOCAP, FLOW_BOOT_VIO, FLOW_BOOT_FLOW, FLOW_BOOT_MICOVIO,
 } flowBootSource_e;
 
 typedef struct {
@@ -18,6 +18,7 @@ typedef struct {
 
 void flowPositionInit(uint32_t now);
 bool flowPositionPrefer(flowBootSource_e source);
+bool flowPositionSelectMico(uint32_t now);
 bool flowPositionSelect(flowBootSource_e source, uint32_t now);
 void flowPositionUpdate(uint32_t now, bool attitudeReady,
     const mtf01pStatus_t *sensor, uint8_t flags, const fp_rotationMatrix_t *bodyToLocal,

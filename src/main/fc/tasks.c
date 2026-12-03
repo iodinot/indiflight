@@ -91,6 +91,9 @@
 #include "msp/msp_serial.h"
 #ifdef USE_MTF01P
 #include "io/mtf01p.h"
+#ifdef USE_MICOVIO
+#include "io/micovio.h"
+#endif
 #ifdef USE_FLOW_COLD_START
 #include "flight/flow_position.h"
 #endif
@@ -179,16 +182,41 @@ static void taskHandleSerial(timeUs_t currentTimeUs)
 
 #ifdef USE_MTF01P
 static serialPort_t *mtf01pPort;
+#ifdef USE_MICOVIO
+static bool scanMico = true;
+static bool sensorIdentified;
+static timeUs_t scanSince;
+#endif
 
 static void taskMtf01p(timeUs_t currentTimeUs)
 {
     const uint32_t waiting = serialRxBytesWaiting(mtf01pPort);
     mtf01pPoll(currentTimeUs, waiting);
 
-    // At 115200 8N1 the UART can deliver about 23 bytes in a 2 ms task period.
-    for (uint32_t count = 0; count < waiting && count < 96; count++) {
+#ifdef USE_MICOVIO
+    if (!sensorIdentified && currentTimeUs - scanSince >= 500000) {
+        scanMico = !scanMico;
+        serialSetBaudRate(mtf01pPort, scanMico ? 921600 : 115200);
+        scanSince = currentTimeUs;
+    }
+#endif
+    // A complete MicoVIO odometry frame can span several scheduler ticks.
+    for (uint32_t count = 0; count < waiting && count < 480; count++) {
         const uint8_t byte = serialRead(mtf01pPort);
+#ifdef USE_MICOVIO
+        if (scanMico) {
+            const micoEvent_e event = micoVioByte(byte, currentTimeUs);
+            if (event != MICO_NONE) sensorIdentified = true;
+            const micoVio_t *vio = micoVioStatus();
+            if (event == MICO_POSE) externalPoseMicoReceive(vio->pose, currentTimeUs, vio->reset);
+            else if (event == MICO_INVALID) externalPoseMicoUnavailable();
+            continue;
+        }
+#endif
         mtf01pReceiveByte(byte, micros());
+#ifdef USE_MICOVIO
+        if (mtf01pGetStatus()->range.frames || mtf01pGetStatus()->flow.frames) sensorIdentified = true;
+#endif
     }
 }
 #endif
@@ -595,7 +623,12 @@ void tasksInit(void)
     const serialPortConfig_t *flowConfig = findSerialPortConfig(FUNCTION_MTF01P);
     if (flowConfig && flowConfig->functionMask == FUNCTION_MTF01P
         && flowConfig->identifier >= SERIAL_PORT_USART1 && flowConfig->identifier <= SERIAL_PORT_USART8) {
-        mtf01pPort = openSerialPort(flowConfig->identifier, FUNCTION_MTF01P, NULL, NULL, 115200, MODE_RX, SERIAL_NOT_INVERTED);
+        unsigned baud = 115200;
+#ifdef USE_MICOVIO
+        baud = 921600;
+        scanSince = micros();
+#endif
+        mtf01pPort = openSerialPort(flowConfig->identifier, FUNCTION_MTF01P, NULL, NULL, baud, MODE_RX, SERIAL_NOT_INVERTED);
     }
 #ifdef USE_FLOW_COLD_START
     flowPositionInit(micros());
