@@ -93,7 +93,7 @@ extern "C" void setPositionState(fp_vector_t pos, fp_vector_t vel) { posEstNed =
 extern "C" const mtf01pStatus_t *mtf01pGetStatus(void) { return nullptr; }
 extern "C" uint8_t mtf01pGetFlags(void) { return 0; }
 
-TEST(MicoVioRecovery, GroundLossThenAngleTakeoffAcrossTwoRuns)
+TEST(MicoVioRecovery, RecoversFromDisarmedLossRegardlessOfMode)
 {
     clockUs = 1000;
     moduleUs = 8000000;
@@ -143,19 +143,33 @@ TEST(MicoVioRecovery, GroundLossThenAngleTakeoffAcrossTwoRuns)
     EXPECT_EQ(initial+2, generation());
     EXPECT_FLOAT_EQ(20, posEstNed.V.X);
 
-    // Silent UART on the ground; recovery is also possible without a counter change.
-    clockUs += 1200000;
-    getExternalPos(clockUs);
-    updateEkf(clockUs);
-    ASSERT_FALSE(ekf_initialized);
-    armingFlags = ARMED;
-    flightModeFlags = POSITION_MODE;
-    for (unsigned i = 0; i < 6; i++) sendPose(6, 70, 22);
-    ASSERT_FALSE(ekf_initialized);
-    flightModeFlags = ANGLE_MODE;
-    for (unsigned i = 0; i < 5; i++) sendPose(6, 70, 22);
-    ASSERT_TRUE(ekf_initialized);
-    EXPECT_EQ(initial+3, generation());
-    EXPECT_FLOAT_EQ(22, posEstNed.V.X);
+    // Qualify a new fix on the ground or after rearming, across different mode flags.
+    const struct {
+        bool rearm;
+        flightModeFlags_e mode;
+    } cases[] = {
+        {false, {}}, {true, {}}, {true, HORIZON_MODE}, {true, PID_MODE},
+        {true, POSITION_MODE}, {true, VELOCITY_MODE}, {true, GPS_RESCUE_MODE},
+    };
+    for (const auto &scenario : cases) {
+        SCOPED_TRACE(testing::Message() << "rearm=" << scenario.rearm << " mode=" << scenario.mode);
+        armingFlags = {};
+        flightModeFlags = {};
+        clockUs += 1200000;
+        getExternalPos(clockUs);
+        updateEkf(clockUs);
+        ASSERT_FALSE(ekf_initialized);
+        const auto before = generation();
+        if (scenario.rearm) armingFlags = ARMED;
+        flightModeFlags = scenario.mode;
+        for (unsigned i = 0; i < 4; i++) {
+            ASSERT_EQ(MICO_POSE, sendPose(6, 70, 22));
+            ASSERT_FALSE(ekf_initialized);
+        }
+        ASSERT_EQ(MICO_POSE, sendPose(6, 70, 22));
+        ASSERT_TRUE(ekf_initialized);
+        EXPECT_EQ(before + 1, generation());
+        EXPECT_FLOAT_EQ(22, posEstNed.V.X);
+    }
     EXPECT_EQ(0u, externalPoseMspCount);
 }

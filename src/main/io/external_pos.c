@@ -103,7 +103,7 @@ bool externalPoseMspReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeUs
 }
 
 #ifdef USE_MICOVIO
-// After ground tracking loss, the next origin may appear only after ANGLE takeoff.
+// Invalidate the old origin while disarmed. Qualify the next fix in any flight mode.
 #define MICO_GROUND_LOSS_US 1000000U
 #define MICO_RECOVERY_FRAMES 5
 static enum { MICO_FIRST_FIX, MICO_TRACKING, MICO_ORIGIN_BLOCKED, MICO_WAIT_FIX } micoState;
@@ -145,11 +145,6 @@ void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeU
     prepareMicoOrigin(now);
     if (micoState == MICO_ORIGIN_BLOCKED) return;
     if (micoState == MICO_WAIT_FIX) {
-        if (ARMING_FLAG(ARMED) && (!FLIGHT_MODE(ANGLE_MODE) ||
-                FLIGHT_MODE(POSITION_MODE | VELOCITY_MODE | GPS_RESCUE_MODE))) {
-            micoGoodFrames = 0;
-            return;
-        }
         if (reset != micoCounter || now - micoGoodAt >= EXT_POS_TIMEOUT_US / 2) {
             micoGoodFrames = 0;
         }
