@@ -3,6 +3,33 @@
 #include <math.h>
 #include <string.h>
 #include "sparrone0_policy_weights.inc"
+#ifdef USE_POLICY_BANK
+#include "policy_bank.h"
+#define zeroDepthEncoding (pointBankActive ? (const float *)(pointBankWeights + 0) : zeroDepthEncoding)
+#define hoverProjectionWeight (pointBankActive ? (const float (*)[16])(pointBankWeights + 48) : hoverProjectionWeight)
+#define hoverProjectionBias (pointBankActive ? (const float *)(pointBankWeights + 1072) : hoverProjectionBias)
+#define hoverHeadWeight (pointBankActive ? (const float (*)[64])(pointBankWeights + 1136) : hoverHeadWeight)
+#define hoverHeadBias (pointBankActive ? (const float *)(pointBankWeights + 3184) : hoverHeadBias)
+#define hoverOutputWeight (pointBankActive ? (const float (*)[32])(pointBankWeights + 3216) : hoverOutputWeight)
+#define hoverOutputBias (pointBankActive ? (const float *)(pointBankWeights + 3344) : hoverOutputBias)
+#define proprioInputWeight (pointBankActive ? (const float (*)[18])(pointBankWeights + 3348) : proprioInputWeight)
+#define proprioInputBias (pointBankActive ? (const float *)(pointBankWeights + 4212) : proprioInputBias)
+#define proprioOutputWeight (pointBankActive ? (const float (*)[48])(pointBankWeights + 4260) : proprioOutputWeight)
+#define proprioOutputBias (pointBankActive ? (const float *)(pointBankWeights + 6564) : proprioOutputBias)
+#define residualHeadWeight (pointBankActive ? (const float (*)[64])(pointBankWeights + 6612) : residualHeadWeight)
+#define residualHeadBias (pointBankActive ? (const float *)(pointBankWeights + 8660) : residualHeadBias)
+#define residualOutputWeight (pointBankActive ? (const float (*)[32])(pointBankWeights + 8692) : residualOutputWeight)
+#define residualOutputBias (pointBankActive ? (const float *)(pointBankWeights + 8820) : residualOutputBias)
+#define hoverInputWeight (pointBankActive ? (const float (*)[64])(pointBankWeights + 8824) : hoverInputWeight)
+#define hoverInputBias (pointBankActive ? (const float *)(pointBankWeights + 21112) : hoverInputBias)
+#define hoverHiddenWeight (pointBankActive ? (const float (*)[64])(pointBankWeights + 21304) : hoverHiddenWeight)
+#define hoverHiddenBias (pointBankActive ? (const float *)(pointBankWeights + 33592) : hoverHiddenBias)
+#define residualInputWeight (pointBankActive ? (const float (*)[96])(pointBankWeights + 33784) : residualInputWeight)
+#define residualInputBias (pointBankActive ? (const float *)(pointBankWeights + 52216) : residualInputBias)
+#define residualHiddenWeight (pointBankActive ? (const float (*)[64])(pointBankWeights + 52408) : residualHiddenWeight)
+#define residualHiddenBias (pointBankActive ? (const float *)(pointBankWeights + 64696) : residualHiddenBias)
+#define hoverTrim (pointBankActive ? (const float *)(pointBankWeights + 64888) : hoverTrim)
+#endif
 
 enum { VISION_SIZE = 48, GRU_SIZE = 64, POLICY_OFFSET = 48, HOVER_OFFSET = 112 };
 

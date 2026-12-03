@@ -5,6 +5,7 @@
 #include "flight/policy_observation.h"
 #include "flight/visual_feature.h"
 #include "column_head.h"
+#include "policy_bank.h"
 #include "column_shadow.h"
 
 enum { MAX_AGE_US = 200000, TRACE_DEPTH = 5, REQUIRED = POLICY_GYRO_VALID | (15 * POLICY_RPM_VALID_1) };
@@ -29,11 +30,17 @@ static void stop(void)
     traceCount = writeIndex = 0;
 }
 
+void columnShadowBankReset(void)
+{
+    stop();
+    received = previousExposure = startedObs = steps = resets = peakUs = lastUs = 0;
+}
+
 bool columnShadowReceive(sbuf_t *in, sbuf_t *out, timeUs_t now)
 {
-    if (ARMING_FLAG(ARMED) || !columnWeightsReady() || sbufBytesRemaining(out) < 244 || !visualFeatureReceive(in, out, now)) return false;
+    if (ARMING_FLAG(ARMED) || !policyBankColumnModel() || sbufBytesRemaining(out) < 244 || !visualFeatureReceive(in, out, now)) return false;
     received = visualFeatureLatest()->accepted;
-    sbufWriteU32(out, 0x60b5d615);  // Full ONNX SHA-256 prefix.
+    sbufWriteU32(out, policyBankColumnModel());
     sbufWriteU32(out, steps);
     sbufWriteU32(out, resets);
     sbufWriteU32(out, lastUs);
@@ -49,7 +56,7 @@ bool columnShadowReceive(sbuf_t *in, sbuf_t *out, timeUs_t now)
 
 bool columnShadowWeights(sbuf_t *in, sbuf_t *out)
 {
-    if (ARMING_FLAG(ARMED) || sbufBytesRemaining(in) < 4 || sbufBytesRemaining(out) < 12) return false;
+    if (policyBankColumnManaged() || ARMING_FLAG(ARMED) || sbufBytesRemaining(in) < 4 || sbufBytesRemaining(out) < 12) return false;
     uint32_t offset = sbufReadU32(in);
     uint32_t loaded = columnWeightsLoad(offset, sbufConstPtr(in), sbufBytesRemaining(in));
     sbufWriteU32(out, columnWeightsCrc());

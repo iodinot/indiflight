@@ -11,8 +11,15 @@
 #include "flight/sparrone0_policy.h"
 
 #include "sparrone0_policy_references.inc"
+#ifdef USE_POLICY_BANK
+#include "policy_bank.h"
+#define referenceObservation (pointBankActive ? (const float (*)[16])(pointBankReferences + 0) : referenceObservation)
+#define referenceCommand (pointBankActive ? (const float (*)[4])(pointBankReferences + 48) : referenceCommand)
+#define referenceHidden (pointBankActive ? (const float (*)[176])(pointBankReferences + 60) : referenceHidden)
+#endif
 
 enum {
+    REFERENCE_STEPS = 3,
     SHADOW_WIRE_SIZE = 56,
     SHADOW_REFERENCE_DONE = 1 << 0,
     SHADOW_REFERENCE_PASS = 1 << 1,
@@ -63,7 +70,7 @@ static void finishReference(bool success)
     }
     referenceFailed |= !success || MAX(referenceCommandError, referenceHiddenError) > referenceTolerance;
     referencePeakUs = MAX(referencePeakUs, computeUs);
-    if (++referenceStep == ARRAYLEN(referenceObservation)) {
+    if (++referenceStep == REFERENCE_STEPS) {
         sparrone0PolicyReset(&model);
     }
 }
@@ -88,6 +95,18 @@ static void endTakeover(void)
     resetRecurrent();
 }
 
+#ifdef USE_POLICY_BANK
+void policyShadowBankReset(void)
+{
+    endTakeover();
+    sparrone0PolicyReset(&model);
+    switchReady = processed = inferenceError = referenceFailed = false;
+    referenceCommandError = referenceHiddenError = 0;
+    referenceStep = referencePeakUs = 0;
+    memset(command, 0, sizeof(command));
+}
+#endif
+
 policySwitchMode_e policySwitchPosition(float aux4, bool highRangeActive)
 {
     if (aux4 >= 1300 && aux4 < 1700) {
@@ -103,6 +122,9 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
     float motorLow, float motorHigh, const float previous[4], float output[4])
 {
     const policyObservation_t *obs = policyObservationLatest();
+#ifdef USE_POLICY_BANK
+    if (!policyBankPointReady()) return false;
+#endif
     if (mode != switchMode) {
         // Drop any old output and unfinished work before changing its destination.
         endTakeover();
@@ -144,7 +166,7 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
     if (!requested) {
         return false;
     }
-    const bool checkingReference = referenceStep < ARRAYLEN(referenceObservation);
+    const bool checkingReference = referenceStep < REFERENCE_STEPS;
     // Three reference inputs normally take three 10 ms periods on a cold high entry.
     const timeUs_t firstOutputDeadline = checkingReference ? 60000U : 20000U;
     if (obs->goalGeneration != entryGeneration || inferenceError
@@ -186,7 +208,10 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
 
 static bool shouldCompute(const policyObservation_t *obs)
 {
-    if (referenceStep < ARRAYLEN(referenceObservation)) {
+#ifdef USE_POLICY_BANK
+    if (!policyBankPointReady()) return false;
+#endif
+    if (referenceStep < REFERENCE_STEPS) {
         return switchMode == POLICY_SWITCH_SHADOW ||
             (switchMode == POLICY_SWITCH_CONTROL && (!ARMING_FLAG(ARMED) || requested));
     }
@@ -208,7 +233,7 @@ void policyShadowRun(timeUs_t now)
     if (!obs || !shouldCompute(obs)) {
         return;
     }
-    const bool reference = referenceStep < ARRAYLEN(referenceObservation);
+    const bool reference = referenceStep < REFERENCE_STEPS;
     if (working && workSequence != obs->sequence) {
         // Partial gate results only occupy scratch. The last completed hidden state is intact.
         working = false;
@@ -260,7 +285,7 @@ void policyShadowRun(timeUs_t now)
     processed = true;
     if (reference) {
         finishReference(success);
-        if (requested && referenceStep == ARRAYLEN(referenceObservation)) {
+        if (requested && referenceStep == REFERENCE_STEPS) {
             requestedAt = micros();
         }
         return;
@@ -290,7 +315,7 @@ bool policyShadowWrite(sbuf_t *out)
     if (sbufBytesRemaining(out) < SHADOW_WIRE_SIZE) {
         return false;
     }
-    const bool referenceDone = referenceStep == ARRAYLEN(referenceObservation);
+    const bool referenceDone = referenceStep == REFERENCE_STEPS;
     const bool armed = ARMING_FLAG(ARMED);
     const bool reporting = switchMode == POLICY_SWITCH_SHADOW || (requested && armed);
     const bool fresh = processed && reporting && (timeUs_t)(micros() - sampledAt) < 20000;

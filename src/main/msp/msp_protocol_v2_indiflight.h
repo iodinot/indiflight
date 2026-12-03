@@ -41,5 +41,6 @@
 #define MSP2_INDI_VISUAL_FEATURE            0x4015
 #define MSP2_INDI_NRC3_SHADOW               0x4016
 #define MSP2_INDI_NRC3_WEIGHTS              0x4017
+#define MSP2_INDI_POLICY_BANK               0x4019
 #define MSP2_INDI_MICOVIO_STATUS            0x4018
 #define MSP2_INDI_BOOT_PREFERENCE               0x4013

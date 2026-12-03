@@ -104,6 +104,9 @@
 #include "flight/policy_observation.h"
 #include "flight/policy_shadow.h"
 #include "flight/column_shadow.h"
+#ifdef USE_POLICY_BANK
+#include "flight/policy_bank.h"
+#endif
 #endif
 #include "io/gimbal.h"
 #include "io/gps.h"
@@ -4506,6 +4509,11 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
             || !blackboxMspStreamRead(src, dst)) {
             ret = MSP_RESULT_ERROR;
         }
+#endif
+#ifdef USE_POLICY_BANK
+    } else if (cmdMSP == MSP2_INDI_POLICY_BANK) {
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !policyBankCommand(src, dst, ARMING_FLAG(ARMED))) ret = MSP_RESULT_ERROR;
 #endif
 #ifdef USE_VISUAL_FEATURE
     } else if (cmdMSP == MSP2_INDI_NRC3_WEIGHTS) {

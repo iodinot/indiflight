@@ -1,9 +1,12 @@
 #include "column_head.h"
+#include "policy_bank.h"
 #include <math.h>
 #include <string.h>
 #include "column_weights.inc"
 
 static uint32_t loaded, crc = UINT32_MAX;
+uint8_t *columnBankData(void) { return (uint8_t *)weights; }
+void columnLegacyReset(void) { loaded = 0; crc = UINT32_MAX; }
 bool columnWeightsReady(void) { return loaded == sizeof(weights); }
 uint32_t columnWeightsCrc(void) { return COLUMN_WEIGHTS_CRC; }
 uint32_t columnWeightsLoad(uint32_t offset, const uint8_t *data, unsigned bytes)
