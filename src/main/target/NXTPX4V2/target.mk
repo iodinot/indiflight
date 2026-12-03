@@ -13,6 +13,8 @@ EXTRA_FLAGS += -DCLOUD_BUILD -DBOARD_NAME=NxtPX4v2 -DMANUFACTURER_ID=HKST \
     -DUSE_INDI -DUSE_POS_CTL -DUSE_VEL_CTL -DUSE_TRAJECTORY_TRACKER -DUSE_PINIO -DUSE_EKF -DUSE_VISUAL_FEATURE -DUSE_POLICY_OBSERVATION -DUSE_POLICY_SHADOW -DUSE_STACK_CHECK -DUSE_POLICY_TAKEOVER
 
 TARGET_SRC = \
+    flight/column_shadow.c \
+    flight/column_head.c \
     flight/visual_feature.c \
     flight/flow_position.c \
     flight/motor_test.c \

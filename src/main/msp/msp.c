@@ -103,6 +103,7 @@
 #include "flight/ekf.h"
 #include "flight/policy_observation.h"
 #include "flight/policy_shadow.h"
+#include "flight/column_shadow.h"
 #endif
 #include "io/gimbal.h"
 #include "io/gps.h"
@@ -4482,6 +4483,11 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         }
 #endif
 #ifdef USE_VISUAL_FEATURE
+    } else if (cmdMSP == MSP2_INDI_NRC3_SHADOW) {
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || !columnShadowReceive(src, dst, micros())) {
+            ret = MSP_RESULT_ERROR;
+        }
     } else if (cmdMSP == MSP2_INDI_VISUAL_FEATURE) {
         if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
             || !visualFeatureReceive(src, dst, micros())) {

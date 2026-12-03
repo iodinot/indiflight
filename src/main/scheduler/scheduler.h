@@ -154,6 +154,9 @@ typedef enum {
 #endif
 #ifdef USE_POLICY_SHADOW
     TASK_POLICY_SHADOW,
+#ifdef USE_VISUAL_FEATURE
+    TASK_COLUMN_SHADOW,
+#endif
 #endif
 #ifdef USE_LED_STRIP
     TASK_LEDSTRIP,
