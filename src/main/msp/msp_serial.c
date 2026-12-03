@@ -264,11 +264,25 @@ static bool mspSerialProcessReceivedData(mspPort_t *mspPort, uint8_t c)
             mspPort->checksum2 = crc8_dvb_s2(mspPort->checksum2, c);
             if (mspPort->offset == sizeof(mspHeaderV2_t)) {
                 mspHeaderV2_t * hdrv2 = (mspHeaderV2_t *)&mspPort->inBuf[0];
+                if (hdrv2->size > sizeof(mspPort->inBuf)) {
+                    mspPort->dataSize = hdrv2->size;
+                    mspPort->c_state = MSP_DISCARD_V2_NATIVE;
+                    break;
+                }
                 mspPort->dataSize = hdrv2->size;
                 mspPort->cmdMSP = hdrv2->cmd;
                 mspPort->cmdFlags = hdrv2->flags;
                 mspPort->offset = 0;                // re-use buffer
                 mspPort->c_state = mspPort->dataSize > 0 ? MSP_PAYLOAD_V2_NATIVE : MSP_CHECKSUM_V2_NATIVE;
+            }
+            break;
+
+        case MSP_DISCARD_V2_NATIVE:
+            // Consume the declared payload and its checksum without dispatching interior bytes.
+            if (mspPort->dataSize == 0) {
+                mspPort->c_state = MSP_IDLE;
+            } else {
+                mspPort->dataSize--;
             }
             break;
 
