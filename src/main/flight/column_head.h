@@ -1,5 +1,10 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+
+bool columnWeightsReady(void);
+uint32_t columnWeightsLoad(uint32_t offset, const uint8_t *data, unsigned bytes);
+uint32_t columnWeightsCrc(void);
 
 typedef struct {
     float vision[64], hover[64], command[4];

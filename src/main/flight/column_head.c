@@ -3,6 +3,25 @@
 #include <string.h>
 #include "column_weights.inc"
 
+static uint32_t loaded, crc = UINT32_MAX;
+bool columnWeightsReady(void) { return loaded == sizeof(weights); }
+uint32_t columnWeightsCrc(void) { return COLUMN_WEIGHTS_CRC; }
+uint32_t columnWeightsLoad(uint32_t offset, const uint8_t *data, unsigned bytes)
+{
+    if (!bytes || columnWeightsReady() || offset != loaded || bytes > sizeof(weights)-loaded) return loaded;
+    memcpy((uint8_t *)weights+loaded, data, bytes);
+    for (unsigned i=0; i<bytes; i++) {
+        crc ^= data[i];
+        for (unsigned bit=0; bit<8; bit++) crc = (crc >> 1) ^ ((0u-(crc&1u)) & 0xedb88320u);
+    }
+    loaded += bytes;
+    if (loaded == sizeof(weights) && ~crc != COLUMN_WEIGHTS_CRC) {
+        loaded = 0;
+        crc = UINT32_MAX;
+    }
+    return loaded;
+}
+
 static float affine(const float *input, const float *weights, const float *bias, unsigned row, unsigned width)
 {
     float sum = 0;
