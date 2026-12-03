@@ -547,9 +547,6 @@ task_attribute_t task_attributes[TASK_COUNT] = {
 #endif
 #ifdef USE_POLICY_SHADOW
     [TASK_POLICY_SHADOW] = DEFINE_TASK("POLICY", "SHADOW", policyShadowCheck, policyShadowRun, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
-#ifdef USE_VISUAL_FEATURE
-    [TASK_COLUMN_SHADOW] = DEFINE_TASK("NRC3", "SHADOW", columnShadowCheck, columnShadowRun, TASK_PERIOD_HZ(100), TASK_PRIORITY_LOW),
-#endif
 #endif
 
 #ifdef USE_LED_STRIP
@@ -752,9 +749,6 @@ void tasksInit(void)
 #endif
 #ifdef USE_POLICY_SHADOW
     setTaskEnabled(TASK_POLICY_SHADOW, true);
-#ifdef USE_VISUAL_FEATURE
-    setTaskEnabled(TASK_COLUMN_SHADOW, true);
-#endif
 #endif
 
 #ifdef USE_LED_STRIP

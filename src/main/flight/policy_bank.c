@@ -2,7 +2,7 @@
 #include "policy_bank.h"
 #include "column_head.h"
 
-enum { QUERY, BEGIN, CHUNK, COMMIT, RESTORE };
+enum { QUERY, BEGIN, CHUNK, COMMIT, RESTORE, SELECT_ROUTE, READ_ROUTE };
 enum { DEFAULT, RECEIVING, LOADED, FAILED };
 enum { OK, LOCK_REQUIRED, BAD_LAYOUT, BAD_SESSION, BAD_OFFSET, BAD_DATA, BAD_CRC };
 #define BUILTIN_POINT UINT32_C(0xf5ee0e62)
@@ -12,6 +12,9 @@ typedef struct {
     unsigned phase;
 } bank_t;
 static bank_t banks[2];
+static unsigned route;
+float columnReference[4];
+unsigned policyBankRoute(void) { return route; }
 bool pointBankActive;
 float pointBankWeights[POINT_BYTES / 4] __attribute__((section(".DMA_RW"), aligned(32)));
 float pointBankReferences[REFERENCE_BYTES / 4];
@@ -62,6 +65,10 @@ static unsigned receiveChunk(bank_t *b, unsigned id, const uint8_t *data, unsign
 
 static void reset(unsigned id)
 {
+    if (route == id) {
+        route = 0;
+        policyShadowBankReset();
+    }
     if (id == POLICY_POINT) {
         pointBankActive = false;
         policyShadowBankReset();
@@ -81,8 +88,32 @@ bool policyBankCommand(sbuf_t *in, sbuf_t *out, bool armed)
     bank_t *b = &banks[id-1];
     const uint32_t size = id == POLICY_POINT ? POINT_BYTES+REFERENCE_BYTES : COLUMN_BYTES;
     unsigned error = OK;
-    if (op != QUERY && armed) {
+    const bool routeReply = op == READ_ROUTE || op == SELECT_ROUTE;
+    if (routeReply && sbufBytesRemaining(out) < 32) return false;
+    if (op != QUERY && op != READ_ROUTE && armed) {
         error = LOCK_REQUIRED;
+    } else if (op == READ_ROUTE && !sbufBytesRemaining(in)) {
+        // State follows the worker chosen by the flight controller.
+    } else if (op == SELECT_ROUTE && sbufBytesRemaining(in) == (id == POLICY_COLUMN ? 24 : 8)) {
+        uint32_t model = sbufReadU32(in), crc = sbufReadU32(in);
+        if (b->phase != LOADED || model != b->model || crc != b->expected) {
+            error = BAD_SESSION;
+        } else {
+            float ref[4];
+            if (id == POLICY_COLUMN) {
+                sbufReadData(in, ref, sizeof(ref));
+                for (unsigned i = 0; i < 4; ++i) {
+                    if (!(ref[i] >= 0 && ref[i] <= 1)) error = BAD_DATA;
+                }
+            }
+            if (error == OK && (route != id ||
+                (id == POLICY_COLUMN && memcmp(columnReference, ref, sizeof(ref))))) {
+                policyShadowBankReset();
+                columnShadowBankReset();
+                if (id == POLICY_COLUMN) memcpy(columnReference, ref, sizeof(ref));
+                route = id;
+            }
+        }
     } else if (op == QUERY && sbufBytesRemaining(in) == 0) {
         // Readback is allowed in flight.
     } else if (op == BEGIN && sbufBytesRemaining(in) == 12) {
@@ -131,6 +162,7 @@ bool policyBankCommand(sbuf_t *in, sbuf_t *out, bool armed)
     sbufWriteU32(out,b->offset);
     sbufWriteU32(out,b->session);
     sbufWriteU32(out,size);
+    if (routeReply) sbufWriteU32(out,route);
     return true;
 }
 

@@ -8,7 +8,7 @@
 #include "policy_bank.h"
 #include "column_shadow.h"
 
-enum { MAX_AGE_US = 200000, TRACE_DEPTH = 5, REQUIRED = POLICY_GYRO_VALID | (15 * POLICY_RPM_VALID_1) };
+enum { MAX_AGE_US = 200000, TRACE_DEPTH = 5 };
 typedef struct {
     uint32_t observation, exposure, age;
     float rates[3], output[4];
@@ -18,27 +18,29 @@ _Static_assert(sizeof(columnTrace_t) == 40, "wire trace size");
 static columnState_t model;
 static columnWork_t work;
 static columnTrace_t trace[TRACE_DEPTH], pending;
-static uint32_t received, previousExposure, startedObs, steps, resets, lastUs, peakUs, cost;
-static uint32_t generation, revision, traceCount, writeIndex;
-static bool active, working, fixture;
-static unsigned slice;
+static uint32_t received, steps, resets, previousExposure, lastUs, peakUs;
+static timeUs_t pendingExpiry, outputExpiry;
+static unsigned traceCount, writeIndex, slice;
+static bool haveOutput;
 
-static void stop(void)
+void columnPolicyReset(void)
 {
-    if (active) ++resets;
-    active = working = false;
+    if (haveOutput) ++resets;
+    haveOutput = false;
     traceCount = writeIndex = 0;
+    columnReset(&model);
 }
 
 void columnShadowBankReset(void)
 {
-    stop();
-    received = previousExposure = startedObs = steps = resets = peakUs = lastUs = 0;
+    columnPolicyReset();
+    received = steps = resets = lastUs = peakUs = 0;
 }
 
 bool columnShadowReceive(sbuf_t *in, sbuf_t *out, timeUs_t now)
 {
-    if (ARMING_FLAG(ARMED) || !policyBankColumnModel() || sbufBytesRemaining(out) < 244 || !visualFeatureReceive(in, out, now)) return false;
+    if (policyBankRoute() != POLICY_COLUMN || !policyBankColumnModel() ||
+        sbufBytesRemaining(out) < 244 || !visualFeatureReceive(in, out, now)) return false;
     received = visualFeatureLatest()->accepted;
     sbufWriteU32(out, policyBankColumnModel());
     sbufWriteU32(out, steps);
@@ -46,10 +48,9 @@ bool columnShadowReceive(sbuf_t *in, sbuf_t *out, timeUs_t now)
     sbufWriteU32(out, lastUs);
     sbufWriteU32(out, peakUs);
     sbufWriteU32(out, traceCount);
-    sbufWriteU32(out, (active ? 1 : 0) | (fixture ? 2 : 0));
-    for (unsigned i = 0; i < traceCount; i++) {
-        const unsigned slot = (writeIndex + TRACE_DEPTH - traceCount + i) % TRACE_DEPTH;
-        sbufWriteData(out, &trace[slot], sizeof(columnTrace_t));
+    sbufWriteU32(out, columnOutputFresh(now) ? 1 : 0);
+    for (unsigned i = 0; i < traceCount; ++i) {
+        sbufWriteData(out, &trace[(writeIndex + TRACE_DEPTH - traceCount + i) % TRACE_DEPTH], sizeof(columnTrace_t));
     }
     return true;
 }
@@ -65,77 +66,62 @@ bool columnShadowWeights(sbuf_t *in, sbuf_t *out)
     return true;
 }
 
-bool columnShadowCheck(timeUs_t now, timeDelta_t sinceLastRun)
+bool columnFeatureFresh(timeUs_t now)
 {
-    (void)sinceLastRun;
-    if (!received) return false;
     const visualFeature_t *f = visualFeatureLatest();
-    const policyObservation_t *o = policyObservationLatest();
-    if (ARMING_FLAG(ARMED) || !f || f->accepted != received || (uint32_t)(now-f->receivedAtUs) > MAX_AGE_US ||
-        f->ageAtSendUs > MAX_AGE_US-(uint32_t)(now-f->receivedAtUs)) return true;
-    return o && (working || o->sequence != startedObs);
+    if (!received || !f || f->accepted != received) return false;
+    uint32_t elapsed = now - f->receivedAtUs;
+    if (elapsed >= MAX_AGE_US || f->ageAtSendUs >= MAX_AGE_US - elapsed) {
+        received = 0;
+        return false;
+    }
+    return true;
 }
 
-void columnShadowRun(timeUs_t now)
+bool columnOutputFresh(timeUs_t now)
 {
-    const visualFeature_t *f = visualFeatureLatest();
-    const policyObservation_t *o = policyObservationLatest();
-    uint32_t elapsed = f ? (uint32_t)(now-f->receivedAtUs) : UINT32_MAX;
-    if (ARMING_FLAG(ARMED) || !f || f->accepted != received || elapsed > MAX_AGE_US || f->ageAtSendUs > MAX_AGE_US-elapsed) {
-        stop();
-        received = 0;
-        return;
-    }
-    if (!o) return;
-    const bool useFixture = !(o->flags & POLICY_EKF_VALID);
-    if ((o->flags & REQUIRED) != REQUIRED || o->motorCount != 4 ||
-        (!useFixture && (!(o->flags & POLICY_GOAL_LATCHED) || (o->flags & POLICY_EKF_COASTING))) ||
-        (uint32_t)(now-o->sampledAt) >= 15000) {
-        stop();
-        startedObs = o->sequence;
-        return;
-    }
-    if (working && startedObs != o->sequence) stop();
-    const timeUs_t start = micros();
-    if (!working) {
-        if (active && (o->sequence-startedObs != 1 || o->goalGeneration != generation ||
-                       o->goalRevision != revision || fixture != useFixture)) stop();
-        if (!active) {
-            columnReset(&model);
-            traceCount = writeIndex = 0;
-        }
-        float observation[16];
-        memcpy(observation, o->values, sizeof(observation));
-        if (useFixture) {
-            memset(observation, 0, 9*sizeof(float));
-            observation[8] = 1;
-        }
-        pending.observation = startedObs = o->sequence;
+    return haveOutput && cmpTimeUs(outputExpiry, now) > 0;
+}
+
+bool columnPolicyBegin(const policyObservation_t *obs, timeUs_t now, bool reference)
+{
+    static const float refObs[16] = { [8] = 1.0f };
+    static const float refFeature[48] = {0};
+    if (reference) {
+        columnReset(&model);
+        columnBegin(&work, &model, refObs, refFeature, true, .021f);
+    } else {
+        if (!columnFeatureFresh(now)) return false;
+        const visualFeature_t *f = visualFeatureLatest();
+        pending.observation = obs->sequence;
         pending.exposure = f->sequence;
-        pending.age = elapsed + f->ageAtSendUs;
-        memcpy(pending.rates, observation+9, sizeof(pending.rates));
-        columnBegin(&work, &model, observation, f->values, !active || f->sequence != previousExposure, pending.age * 1e-6f);
-        generation = o->goalGeneration;
-        revision = o->goalRevision;
-        fixture = useFixture;
-        working = active = true;
-        cost = micros()-start;
-        slice = work.fresh ? 0 : 8;
-        return;
+        pending.age = (uint32_t)(now - f->receivedAtUs) + f->ageAtSendUs;
+        pendingExpiry = now + (MAX_AGE_US - pending.age);
+        memcpy(pending.rates, obs->values + 9, sizeof(pending.rates));
+        columnBegin(&work, &model, obs->values, f->values, !haveOutput || f->sequence != previousExposure, pending.age * 1e-6f);
     }
-    if (!columnSlice(&work, &model, slice++)) {
-        stop();
-        return;
-    }
-    cost += micros()-start;
-    if (slice < COLUMN_SLICES) return;
+    slice = work.fresh ? 0 : 8;
+    return true;
+}
+
+bool columnPolicyContinue(float command[4], bool *finished)
+{
+    if (!columnSlice(&work, &model, slice++)) return false;
+    *finished = slice == COLUMN_SLICES;
+    if (*finished) memcpy(command, model.command, sizeof(model.command));
+    return true;
+}
+
+void columnPolicyPublish(uint32_t cost)
+{
+    outputExpiry = pendingExpiry;
     previousExposure = pending.exposure;
     memcpy(pending.output, model.command, sizeof(pending.output));
     trace[writeIndex] = pending;
-    writeIndex = (writeIndex+1) % TRACE_DEPTH;
-    if (traceCount < TRACE_DEPTH) traceCount++;
-    steps++;
+    writeIndex = (writeIndex + 1) % TRACE_DEPTH;
+    if (traceCount < TRACE_DEPTH) ++traceCount;
+    ++steps;
     lastUs = cost;
     if (cost > peakUs) peakUs = cost;
-    working = false;
+    haveOutput = true;
 }

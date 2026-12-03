@@ -7,6 +7,8 @@ enum { POLICY_POINT = 1, POLICY_COLUMN = 2, POINT_BYTES = 259568, REFERENCE_BYTE
 bool policyBankCommand(sbuf_t *in, sbuf_t *out, bool armed);
 bool policyBankColumnManaged(void);
 bool policyBankPointReady(void);
+unsigned policyBankRoute(void);
+extern float columnReference[4];
 uint32_t policyBankColumnModel(void);
 void policyShadowBankReset(void);
 void columnShadowBankReset(void);

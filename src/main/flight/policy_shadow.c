@@ -13,6 +13,7 @@
 #include "sparrone0_policy_references.inc"
 #ifdef USE_POLICY_BANK
 #include "policy_bank.h"
+#include "column_shadow.h"
 #define referenceObservation (pointBankActive ? (const float (*)[16])(pointBankReferences + 0) : referenceObservation)
 #define referenceCommand (pointBankActive ? (const float (*)[4])(pointBankReferences + 48) : referenceCommand)
 #define referenceHidden (pointBankActive ? (const float (*)[176])(pointBankReferences + 60) : referenceHidden)
@@ -51,6 +52,9 @@ static uint32_t workSequence, computeUs;
 
 static void resetRecurrent(void)
 {
+#ifdef USE_POLICY_BANK
+    if (policyBankRoute() == POLICY_COLUMN) columnPolicyReset();
+#endif
     if (recurrent) {
         sparrone0PolicyReset(&model);
         recurrent = false;
@@ -103,6 +107,7 @@ void policyShadowBankReset(void)
     switchReady = processed = inferenceError = referenceFailed = false;
     referenceCommandError = referenceHiddenError = 0;
     referenceStep = referencePeakUs = 0;
+    outputCount = resetCount = lastRuntimeUs = peakRuntimeUs = 0;
     memset(command, 0, sizeof(command));
 }
 #endif
@@ -123,7 +128,9 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
 {
     const policyObservation_t *obs = policyObservationLatest();
 #ifdef USE_POLICY_BANK
-    if (!policyBankPointReady()) return false;
+    if (!policyBankRoute()) return false;
+    if (policyBankRoute() == POLICY_COLUMN && (!columnFeatureFresh(now) ||
+        (outputValid && !columnOutputFresh(now)))) permitted = false;
 #endif
     if (mode != switchMode) {
         // Drop any old output and unfinished work before changing its destination.
@@ -209,7 +216,7 @@ bool policyTakeoverMotors(timeUs_t now, bool armed, policySwitchMode_e mode, boo
 static bool shouldCompute(const policyObservation_t *obs)
 {
 #ifdef USE_POLICY_BANK
-    if (!policyBankPointReady()) return false;
+    if (!policyBankRoute()) return false;
 #endif
     if (referenceStep < REFERENCE_STEPS) {
         return switchMode == POLICY_SWITCH_SHADOW ||
@@ -249,7 +256,11 @@ void policyShadowRun(timeUs_t now)
             && (uint32_t)(obs->sequence - sequence) == 1
             && (timeUs_t)(obs->sampledAt - sampledAt) < 15000U;
         const bool usable = observationUsable(obs, now) && cmpTimeUs(now, obs->sampledAt) < 10000;
-        if (!reference && (!usable || (recurrent && !contiguous))) {
+        bool featureReady = true;
+#ifdef USE_POLICY_BANK
+        if (policyBankRoute() == POLICY_COLUMN) featureReady = columnFeatureFresh(now);
+#endif
+        if (!reference && (!usable || !featureReady || (recurrent && !contiguous))) {
             endTakeover();
             sequence = obs->sequence;
             sampledAt = obs->sampledAt;
@@ -263,8 +274,18 @@ void policyShadowRun(timeUs_t now)
         slice = 0;
         computeUs = 0;
         workSequence = obs->sequence;
+#ifdef USE_POLICY_BANK
+        if (policyBankRoute() == POLICY_COLUMN) success = columnPolicyBegin(obs, now, reference);
+        else
+#endif
         success = sparrone0PolicyProject(&model, reference ? referenceObservation[referenceStep] : obs->values, &work);
         working = success;
+#ifdef USE_POLICY_BANK
+    } else if (policyBankRoute() == POLICY_COLUMN) {
+        bool finished = false;
+        success = columnPolicyContinue(command, &finished);
+        working = success && !finished;
+#endif
     } else if (slice < SPARRONE0_GATE_SLICES) {
         success = sparrone0PolicyGateSlice(&model, &work, slice++);
         working = success;
@@ -284,6 +305,16 @@ void policyShadowRun(timeUs_t now)
     goalRevision = obs->goalRevision;
     processed = true;
     if (reference) {
+#ifdef USE_POLICY_BANK
+        if (policyBankRoute() == POLICY_COLUMN) {
+            for (unsigned i = 0; i < 4 && success; ++i)
+                referenceCommandError = MAX(referenceCommandError, fabsf(command[i] - columnReference[i]));
+            referenceFailed = !success || referenceCommandError > referenceTolerance;
+            referencePeakUs = computeUs;
+            referenceStep = REFERENCE_STEPS;
+            columnPolicyReset();
+        } else
+#endif
         finishReference(success);
         if (requested && referenceStep == REFERENCE_STEPS) {
             requestedAt = micros();
@@ -296,6 +327,9 @@ void policyShadowRun(timeUs_t now)
     lastRuntimeUs = computeUs;
     peakRuntimeUs = MAX(peakRuntimeUs, computeUs);
     if (success) {
+#ifdef USE_POLICY_BANK
+        if (policyBankRoute() == POLICY_COLUMN) columnPolicyPublish(computeUs);
+#endif
         recurrent = true;
         outputCount++;
     } else {
