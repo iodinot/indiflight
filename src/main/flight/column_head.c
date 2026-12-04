@@ -5,6 +5,8 @@
 #include "column_weights.inc"
 
 static uint32_t loaded, crc = UINT32_MAX;
+_Static_assert(sizeof(weights) == COLUMN_BYTES, "column bank size");
+_Static_assert((61168 - 28280) * sizeof(float) == COLUMN_DIRECT_BYTES, "direct head layout");
 uint8_t *columnBankData(void) { return (uint8_t *)weights; }
 void columnLegacyReset(void) { loaded = 0; crc = UINT32_MAX; }
 bool columnWeightsReady(void) { return loaded == sizeof(weights); }
@@ -53,25 +55,28 @@ void columnBegin(columnWork_t *w, const columnState_t *s, const float obs[16], c
     w->fresh = fresh;
     memcpy(w->visual, feature, sizeof(w->visual));
     if (!fresh) memcpy(w->nextVision, s->vision, sizeof(w->nextVision));
-    float hover[16], proprio[23];
-    memcpy(hover, obs, sizeof(hover));
-    memcpy(proprio, obs, sizeof(hover));
-    float v = obs[0]*obs[6] + obs[1]*obs[7] + obs[2]*obs[8];
-    float sq = 0;
-    for (unsigned i = 0; i < 3; ++i) {
-        hover[i] -= v * obs[6+i];
-        sq += hover[i]*hover[i];
+    float proprio[23];
+    if (!policyBankColumnDirect()) {
+        float hover[16];
+        memcpy(hover, obs, sizeof(hover));
+        float v = obs[0]*obs[6] + obs[1]*obs[7] + obs[2]*obs[8];
+        float sq = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            hover[i] -= v * obs[6+i];
+            sq += hover[i]*hover[i];
+        }
+        const float div = fmaxf(1, sqrtf(sq)/(.48f * 1.15f));
+        for (unsigned i = 0; i < 3; ++i) hover[i] = hover[i]/div + obs[6+i]*fminf(.30f, fmaxf(-.30f, v));
+        for (unsigned i = 0; i < 16; ++i) hover[i] -= hover_center[i];
+        for (unsigned i = 0; i < 64; ++i)
+            w->projected[i] = leaky(affine(hover, hover_state_projection_0_weight, hover_state_projection_0_bias, i, 16));
     }
-    const float div = fmaxf(1, sqrtf(sq)/(.48f * 1.15f));
-    for (unsigned i = 0; i < 3; ++i) hover[i] = hover[i]/div + obs[6+i]*fminf(.30f, fmaxf(-.30f, v));
-    for (unsigned i = 0; i < 16; ++i) hover[i] -= hover_center[i];
+    memcpy(proprio, obs, 16 * sizeof(float));
     for (unsigned i = 0; i < 6; ++i) proprio[i] /= 5;
     proprio[16] = 2.0f/5.0f;
     memcpy(&proprio[17], s->command, sizeof(s->command));
     proprio[21] = fresh;
     proprio[22] = age;
-    for (unsigned i = 0; i < 64; ++i)
-        w->projected[i] = leaky(affine(hover, hover_state_projection_0_weight, hover_state_projection_0_bias, i, 16));
     for (unsigned i = 0; i < 48; ++i)
         w->proprio[i] = silu(affine(proprio, proprio_0_weight, proprio_0_bias, i, 23));
 }
@@ -95,6 +100,7 @@ bool columnSlice(columnWork_t *w, columnState_t *s, unsigned slice)
             gru8(w->visual, 48, s->vision, w->nextVision, depth_memory_weight_ih, depth_memory_bias_ih,
                  depth_memory_weight_hh, depth_memory_bias_hh, 8*slice);
     } else if (slice < 16) {
+        if (policyBankColumnDirect()) return true;
         gru8(w->projected, 64, s->hover, w->nextHover, hover_memory_weight_ih, hover_memory_bias_ih,
              hover_memory_weight_hh, hover_memory_bias_hh, 8*(slice-8));
     } else if (slice == 16) {
@@ -107,20 +113,28 @@ bool columnSlice(columnWork_t *w, columnState_t *s, unsigned slice)
             w->motor[i] = silu(affine(w->combined, motor_0_weight, motor_0_bias, i, 112));
     } else if (slice == 20) {
         float head[32], cmd[4];
-        for (unsigned i=0; i<32; i++)
-            head[i] = leaky(affine(w->nextHover, hover_action_head_0_weight, hover_action_head_0_bias, i, 64));
+        const bool direct = policyBankColumnDirect();
+        if (!direct) {
+            for (unsigned i=0; i<32; i++)
+                head[i] = leaky(affine(w->nextHover, hover_action_head_0_weight, hover_action_head_0_bias, i, 64));
+        }
         for (unsigned i=0; i<4; i++) {
-            float hover = tanhf(affine(head, hover_action_head_2_weight, hover_action_head_2_bias, i, 32) + hover_trim_logit[i]);
-            float base = fmaxf(.0001f, fminf(.9999f, (hover+1)*.5f));
-            float residual = 1.2f * tanhf(affine(w->motor, motor_2_weight, motor_2_bias, i, 64));
-            cmd[i] = sigmoid(logf(base/(1-base)) + residual);
+            const float logit = affine(w->motor, motor_2_weight, motor_2_bias, i, 64);
+            if (direct) {
+                cmd[i] = sigmoid(logit);
+            } else {
+                float hover = tanhf(affine(head, hover_action_head_2_weight, hover_action_head_2_bias, i, 32) + hover_trim_logit[i]);
+                float base = fmaxf(.0001f, fminf(.9999f, (hover+1)*.5f));
+                float residual = 1.2f * tanhf(logit);
+                cmd[i] = sigmoid(logf(base/(1-base)) + residual);
+            }
             if (!isfinite(cmd[i])) return false;
         }
         for (unsigned i=0; i<64; i++)
-            if (!isfinite(w->nextHover[i]) || !isfinite(w->nextVision[i])) return false;
+            if ((!direct && !isfinite(w->nextHover[i])) || !isfinite(w->nextVision[i])) return false;
         memcpy(s->command,cmd,sizeof(cmd));
         memcpy(s->vision,w->nextVision,sizeof(s->vision));
-        memcpy(s->hover,w->nextHover,sizeof(s->hover));
+        if (!direct) memcpy(s->hover,w->nextHover,sizeof(s->hover));
     } else return false;
     return true;
 }

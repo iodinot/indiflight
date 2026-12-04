@@ -106,6 +106,7 @@ bool columnPolicyBegin(const policyObservation_t *obs, timeUs_t now, bool refere
 
 bool columnPolicyContinue(float command[4], bool *finished)
 {
+    if (slice == 8 && policyBankColumnDirect()) slice = 16;
     if (!columnSlice(&work, &model, slice++)) return false;
     *finished = slice == COLUMN_SLICES;
     if (*finished) memcpy(command, model.command, sizeof(model.command));
