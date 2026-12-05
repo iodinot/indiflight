@@ -23,6 +23,10 @@
 #include <math.h>
 
 #include "platform.h"
+#ifdef USE_PX4_EKF2
+#include <stdlib.h>
+#include "flight/px4_imu.h"
+#endif
 
 #ifdef USE_ACC
 
@@ -129,6 +133,11 @@ void accUpdate(timeUs_t currentTimeUs)
         const int16_t val = acc.accADCafterRpm[axis];
         acc.accADCf[axis] = accelerationRuntime.accLpfCutHz ? pt2FilterApply(&accelerationRuntime.accFilter[axis], val) : val;
     }
+#ifdef USE_PX4_EKF2
+    const bool clipped = abs(acc.dev.ADCRaw[0]) >= 32760 || abs(acc.dev.ADCRaw[1]) >= 32760 ||
+                         abs(acc.dev.ADCRaw[2]) >= 32760;
+    px4RecordAccel(currentTimeUs, acc.accADCf, acc.dev.acc_1G, clipped ? 7 : 0);
+#endif
 
 }
 

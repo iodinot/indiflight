@@ -25,6 +25,10 @@
 #include <stdlib.h>
 
 #include "platform.h"
+#ifdef USE_PX4_EKF2
+#include <stdlib.h>
+#include "flight/px4_imu.h"
+#endif
 
 #include "build/debug.h"
 
@@ -418,6 +422,15 @@ static FAST_CODE void gyroUpdateSensor(gyroSensor_t *gyroSensor)
         } else {
             alignSensorViaRotation(gyroSensor->gyroDev.gyroADC, gyroSensor->gyroDev.gyroAlign);
         }
+#ifdef USE_PX4_EKF2
+        // DMFC01 has one active gyro. Submit only successful, calibrated reads.
+        const float rateDps[3] = {
+            gyroSensor->gyroDev.gyroADC[X] * gyroSensor->gyroDev.scale,
+            gyroSensor->gyroDev.gyroADC[Y] * gyroSensor->gyroDev.scale,
+            gyroSensor->gyroDev.gyroADC[Z] * gyroSensor->gyroDev.scale,
+        };
+        px4RecordGyro(micros(), rateDps);
+#endif
 #ifdef USE_POLICY_OBSERVATION
         const unsigned index = gyroSensor == &gyro.gyroSensor1 ? 0 : 1;
         policyTimestampRecord(&policyGyroTime[index], micros());

@@ -4329,10 +4329,27 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
 #endif
             ) {
         float sample[EXT_POSE_MSP_FLOAT_COUNT];
-        if (sbufBytesRemaining(src) != sizeof(sample)) {
+        const int bytes = sbufBytesRemaining(src);
+#ifdef USE_PX4_EKF2
+        const bool extended = bytes == (int)sizeof(sample) + 43;
+        externalPoseMeta_t meta = {.quality = -1};
+#else
+        const bool extended = false;
+#endif
+        if (bytes != (int)sizeof(sample) && !extended) {
             ret = MSP_RESULT_ERROR;
         } else {
             sbufReadData(src, sample, sizeof(sample));
+#ifdef USE_PX4_EKF2
+            if (extended) {
+                if (sbufReadU8(src) != 1) return MSP_RESULT_ERROR;
+                meta.ageUs = sbufReadU32(src);
+                meta.resetCounter = sbufReadU8(src);
+                meta.quality = (int8_t)sbufReadU8(src);
+                sbufReadData(src, meta.variance, sizeof(meta.variance));
+                if (!externalPoseMetaValid(&meta) || meta.quality == 0) return MSP_RESULT_ERROR;
+            }
+#endif
             const timeUs_t receivedAt = micros();
 #ifdef USE_FLOW_COLD_START
             const flowBootSource_e source = cmdMSP == MSP2_INDI_VIO_POSE ? FLOW_BOOT_VIO : FLOW_BOOT_MOCAP;
@@ -4346,6 +4363,9 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
             }
 #endif
             ret = externalPoseMspReceive(sample, receivedAt) ? MSP_RESULT_ACK : MSP_RESULT_ERROR;
+#ifdef USE_PX4_EKF2
+            if (ret == MSP_RESULT_ACK) externalPoseSetPendingMeta(&meta);
+#endif
         }
 #if defined(USE_EKF) && defined(USE_EKF_BENCH_RECOVERY)
     } else if (cmdMSP == MSP2_INDI_BENCH_FIXTURE_RECOVERY) {
@@ -4404,7 +4424,12 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
                 recentPose &&
                 isfinite(ekf[0]) && isfinite(ekf[1]) && isfinite(ekf[2]);
             // After the first external fix, IMU dead reckoning still updates these values on timeout.
-            const bool stateAvailable = extLatestMsgTime != 0 &&
+            const bool stateAvailable =
+#ifdef USE_PX4_EKF2
+                ekfValid &&
+#else
+                extLatestMsgTime != 0 &&
+#endif
                 isfinite(position[0]) && isfinite(position[1]) && isfinite(position[2]) &&
                 isfinite(velocity[0]) && isfinite(velocity[1]) && isfinite(velocity[2]);
             const bool ekfUsed = ekfValid && !predicting && stateAvailable && ekfConfig()->use_position_estimate;

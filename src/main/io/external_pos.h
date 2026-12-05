@@ -92,6 +92,18 @@ extern ext_pos_state_t posSetpointState;
 
 // MSP layout: position NED (m), velocity NED (m/s), quaternion NED<-FRD (wxyz).
 #define EXT_POSE_MSP_FLOAT_COUNT 10
+#ifdef USE_PX4_EKF2
+typedef struct {
+    uint32_t ageUs;
+    uint8_t resetCounter;
+    int8_t quality;
+    float variance[9];
+} externalPoseMeta_t;
+extern externalPoseMeta_t extPoseMeta;
+extern fp_quaternion_t extPoseQuaternion;
+bool externalPoseMetaValid(const externalPoseMeta_t *meta);
+void externalPoseSetPendingMeta(const externalPoseMeta_t *meta);
+#endif
 bool externalPoseValid(const float values[EXT_POSE_MSP_FLOAT_COUNT]);
 bool externalPoseMspReceive(const float sample[EXT_POSE_MSP_FLOAT_COUNT], timeUs_t receivedAt);
 extern uint32_t externalPoseMspCount;

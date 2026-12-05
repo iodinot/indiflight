@@ -60,6 +60,29 @@ ext_pos_state_t posSetpointState = EXT_POS_NO_SIGNAL;
 
 static pi_EXTERNAL_POSE_t mspPose;
 static bool mspPoseSeen;
+#ifdef USE_PX4_EKF2
+externalPoseMeta_t extPoseMeta;
+fp_quaternion_t extPoseQuaternion;
+static externalPoseMeta_t mspMeta;
+
+bool externalPoseMetaValid(const externalPoseMeta_t *meta)
+{
+    if (meta->ageUs > 120000 || meta->quality < -1 || meta->quality > 100) {
+        return false;
+    }
+    for (unsigned k = 0; k < 9; k++) {
+        if (!isfinite(meta->variance[k]) || meta->variance[k] < 0.f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void externalPoseSetPendingMeta(const externalPoseMeta_t *meta)
+{
+    mspMeta = *meta;
+}
+#endif
 static timeUs_t acceptedPoseTime;
 static const pi_EXTERNAL_POSE_t *activeExternalPose;
 uint32_t externalPoseMspCount;
@@ -91,6 +114,9 @@ static bool storeExternalPose(const float values[EXT_POSE_MSP_FLOAT_COUNT], time
     };
     acceptedPoseTime = receivedAt;
     mspPoseSeen = true;
+#ifdef USE_PX4_EKF2
+    mspMeta = (externalPoseMeta_t){.quality = -1};
+#endif
     return true;
 }
 
@@ -155,6 +181,9 @@ void externalPoseMicoReceive(const float values[EXT_POSE_MSP_FLOAT_COUNT], timeU
     micoCounter = reset;
     micoState = MICO_TRACKING;
     storeExternalPose(values, now);
+#ifdef USE_PX4_EKF2
+    mspMeta.resetCounter = reset;
+#endif
 }
 
 timeUs_t externalPoseAcceptedAt(void) { return acceptedPoseTime; }
@@ -213,6 +242,9 @@ void getExternalPos(timeUs_t current) {
         case EXT_POS_NEW_MESSAGE:
             // time stamp
             extPosNed.time_us = activeExternalPose->time_us;
+#ifdef USE_PX4_EKF2
+            extPoseMeta = activeExternalPose == &mspPose ? mspMeta : (externalPoseMeta_t){.quality = -1};
+#endif
             // process new message (should be NED)
             extPosNed.pos.V.X = activeExternalPose->ned_x;
             extPosNed.pos.V.Y = activeExternalPose->ned_y;
@@ -227,6 +259,9 @@ void getExternalPos(timeUs_t current) {
             quat.x = activeExternalPose->body_qx;
             quat.y = activeExternalPose->body_qy;
             quat.z = activeExternalPose->body_qz;
+#ifdef USE_PX4_EKF2
+            extPoseQuaternion = quat;
+#endif
             fp_quaternionProducts_t qP;
             quaternionProducts_of_quaternion(&qP, &quat);
             fp_euler_of_quaternionProducts (&eulers, &qP);

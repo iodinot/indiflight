@@ -217,6 +217,15 @@ void updatePosCtl(timeUs_t current) {
     static positionStickAxis_t verticalStick;
     const bool selected = FLIGHT_MODE(POSITION_MODE);
     const bool armed = ARMING_FLAG(ARMED);
+#ifdef USE_PX4_EKF2
+    static uint32_t referenceGeneration;
+    const uint32_t currentGeneration = flowPositionGet()->generation;
+    if (selected && currentGeneration != referenceGeneration &&
+        (localHold == POSITION_HOLD_ACTIVE || localHold == POSITION_HOLD_HEIGHT_ONLY)) {
+        localHold = POSITION_HOLD_BLOCKED;
+    }
+    referenceGeneration = currentGeneration;
+#endif
     bool haveHeight = false;
     bool haveFix = posCtlLocalEstimateUsable(timeInDeadreckoning);
 #ifdef USE_FLOW_COLD_START

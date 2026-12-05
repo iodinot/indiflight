@@ -189,7 +189,18 @@ INCLUDE_DIRS    := $(INCLUDE_DIRS) \
 
 VPATH           := $(VPATH):$(TARGET_DIR)
 
+ifneq ($(INDIFLIGHT_STACK_BYTES),)
+EXTRA_LD_FLAGS += -Wl,--defsym=INDIFLIGHT_STACK_BYTES=$(INDIFLIGHT_STACK_BYTES)
+endif
+
 include $(ROOT)/make/source.mk
+
+ifeq ($(TARGET),DMFC01)
+PX4_EKF2_DIR ?= $(ROOT)/ekf2-lib
+PX4_EKF2_LIB := $(PX4_EKF2_DIR)/build/h743/libpx4_ekf2.a
+INCLUDE_DIRS += $(PX4_EKF2_DIR)
+SRC := $(filter-out flight/ekf.c flight/ekf_calc.c flight/flow_position.c,$(SRC)) flight/px4_navigation.c
+endif
 
 ###############################################################################
 # Things that might need changing to use different tools
@@ -391,7 +402,7 @@ $(TARGET_HEX): $(TARGET_BIN)
 
 endif
 
-$(TARGET_ELF): $(TARGET_OBJS) $(LD_SCRIPT) $(LD_SCRIPTS)
+$(TARGET_ELF): $(TARGET_OBJS) $(LD_SCRIPT) $(LD_SCRIPTS) $(PX4_EKF2_LIB)
 	@echo "Linking $(TARGET_NAME)" "$(STDOUT)"
 	$(V1) $(CROSS_CC) -o $@ $(filter-out %.ld,$^) $(LD_FLAGS)
 	$(V1) $(SIZE) $(TARGET_ELF)

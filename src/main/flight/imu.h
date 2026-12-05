@@ -56,6 +56,9 @@ bool imuHasFlowAttitude(void);
 float getCosTiltAngle(void);
 void getAttitudeQuaternion(fp_quaternion_t * q);
 void setAttitudeWithQuaternion(const fp_quaternion_t * q);
+#ifdef USE_PX4_EKF2
+void imuInvalidateEkfAttitude(void);
+#endif
 void imuUpdateAttitude(timeUs_t currentTimeUs);
 
 void imuInit(void);

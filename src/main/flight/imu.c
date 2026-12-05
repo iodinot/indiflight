@@ -693,8 +693,18 @@ void getAttitudeQuaternion(fp_quaternion_t *quat)
    quat->z = q.z;
 }
 
+#ifdef USE_PX4_EKF2
+void imuInvalidateEkfAttitude(void)
+{
+    attitudeIsEstablished = false;
+}
+#endif
+
 void setAttitudeWithQuaternion(const fp_quaternion_t *quat)
 {
+#ifdef USE_PX4_EKF2
+    attitudeIsEstablished = true;
+#endif
     q.w = quat->w;
     q.x = quat->x;
     q.y = quat->y;

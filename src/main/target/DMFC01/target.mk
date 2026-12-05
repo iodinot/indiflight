@@ -1,6 +1,7 @@
 LD_SCRIPT = $(LINKER_DIR)/stm32_flash_h743_2m.ld
 H743xI_TARGETS += $(TARGET)
 HSE_VALUE = 16000000
+INDIFLIGHT_STACK_BYTES = 0x4000
 FEATURES += VCP SDCARD_SDIO
 
 # Define feature gates before common_pre.h is processed.
