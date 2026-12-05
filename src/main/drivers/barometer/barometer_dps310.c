@@ -69,7 +69,13 @@
 #define DPS310_REG_COEF_SRCE        0x28
 
 
+#ifdef DPS310_USE_SPA06_VARIANT
+#define DPS310_ID_REV_AND_PROD_ID       (0x11)
+#define COEFFICIENT_LENGTH             21
+#else
 #define DPS310_ID_REV_AND_PROD_ID       (0x10)
+#define COEFFICIENT_LENGTH             18
+#endif
 
 #define DPS310_RESET_BIT_SOFT_RST       (0x09)    // 0b1001
 
@@ -101,6 +107,10 @@ typedef struct {
     int16_t c20;    // 16bit
     int16_t c21;    // 16bit
     int16_t c30;    // 16bit
+#ifdef DPS310_USE_SPA06_VARIANT
+    int16_t c31;     // 12bit
+    int16_t c40;     // 12bit
+#endif
 } calibrationCoefficients_t;
 
 typedef struct {
@@ -170,7 +180,6 @@ static bool deviceConfigure(const extDevice_t *dev)
     // 1. Read the pressure calibration coefficients (c00, c10, c20, c30, c01, c11, and c21) from the Calibration Coefficient register.
     //   Note: The coefficients read from the coefficient register are 2's complement numbers.
     // Do the read of the coefficients in multiple parts, as the chip will return a read failure when trying to read all at once over I2C.
-#define COEFFICIENT_LENGTH 18
 #define READ_LENGTH (COEFFICIENT_LENGTH / 2)
 
     uint8_t coef[COEFFICIENT_LENGTH];
@@ -210,15 +219,27 @@ static bool deviceConfigure(const extDevice_t *dev)
     // 0x20 c30 [15:8] + 0x21 c30 [7:0]
     baroState.calib.c30 = getTwosComplement(((uint32_t)coef[16] << 8) | (uint32_t)coef[17], 16);
 
+#ifdef DPS310_USE_SPA06_VARIANT
+    baroState.calib.c31 = getTwosComplement(((uint32_t)coef[18] << 4) | (coef[19] >> 4), 12);
+    baroState.calib.c40 = getTwosComplement((((uint32_t)coef[19] & 0x0F) << 8) | coef[20], 12);
+#endif
+
     // PRS_CFG: pressure measurement rate (32 Hz) and oversampling (16 time standard)
     registerSetBits(dev, DPS310_REG_PRS_CFG, DPS310_PRS_CFG_BIT_PM_RATE_32HZ | DPS310_PRS_CFG_BIT_PM_PRC_16);
 
+#ifdef DPS310_USE_SPA06_VARIANT
+    // SPA06-003 uses one temperature sample and shifts the pressure result only.
+    registerWrite(dev, DPS310_REG_TMP_CFG, DPS310_TMP_CFG_BIT_TMP_RATE_32HZ);
+    registerSetBits(dev, DPS310_REG_CFG_REG, DPS310_CFG_REG_BIT_P_SHIFT);
+#else
     // TMP_CFG: temperature measurement rate (32 Hz) and oversampling (16 times)
     const uint8_t TMP_COEF_SRCE = registerRead(dev, DPS310_REG_COEF_SRCE) & DPS310_COEF_SRCE_BIT_TMP_COEF_SRCE;
     registerSetBits(dev, DPS310_REG_TMP_CFG, DPS310_TMP_CFG_BIT_TMP_RATE_32HZ | DPS310_TMP_CFG_BIT_TMP_PRC_16 | TMP_COEF_SRCE);
 
     // CFG_REG: set pressure and temperature result bit-shift (required when the oversampling rate is >8 times)
     registerSetBits(dev, DPS310_REG_CFG_REG, DPS310_CFG_REG_BIT_T_SHIFT | DPS310_CFG_REG_BIT_P_SHIFT);
+
+#endif
 
     // MEAS_CFG: Continuous pressure and temperature measurement
     registerSetBits(dev, DPS310_REG_MEAS_CFG, DPS310_MEAS_CFG_MEAS_CTRL_CONT);
@@ -246,8 +267,12 @@ static bool dps310GetUP(baroDev_t *baro)
 
     // 2. Choose scaling factors kT (for temperature) and kP (for pressure) based on the chosen precision rate.
     // The scaling factors are listed in Table 9.
-    static float kT = 253952; // 16 times (Standard)
-    static float kP = 253952; // 16 times (Standard)
+#ifdef DPS310_USE_SPA06_VARIANT
+    const float kT = 524288; // single sample
+#else
+    const float kT = 253952; // 16 times
+#endif
+    const float kP = 253952; // 16 times
 
     // 3. Read the pressure and temperature result from the registers
 
@@ -268,7 +293,15 @@ static bool dps310GetUP(baroDev_t *baro)
     const float c30 = baroState.calib.c30;
 
     // See section 4.9.1, How to Calculate Compensated Pressure Values, of datasheet
+#ifdef DPS310_USE_SPA06_VARIANT
+    const float c31 = baroState.calib.c31;
+    const float c40 = baroState.calib.c40;
+    const float pressureTerms = c10 + Praw_sc * (c20 + Praw_sc * (c30 + Praw_sc * c40));
+    const float crossTerms = c11 + Praw_sc * (c21 + Praw_sc * c31);
+    baroState.pressure = c00 + Praw_sc * pressureTerms + Traw_sc * (c01 + Praw_sc * crossTerms);
+#else
     baroState.pressure = c00 + Praw_sc * (c10 + Praw_sc * (c20 + Praw_sc * c30)) + Traw_sc * c01 + Traw_sc * Praw_sc * (c11 + Praw_sc * c21);
+#endif
 
     const float c0 = baroState.calib.c0;
     const float c1 = baroState.calib.c1;
