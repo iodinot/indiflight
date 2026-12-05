@@ -491,7 +491,11 @@ void SystemClock_Config(void)
 #if defined(STM32H743xx) || defined(STM32H750xx) || defined(STM32H723xx) || defined(STM32H7A3xx) || defined(STM32H730xx)
     // Legacy H7 devices (H743, H750) and newer but SMPS-less devices(H7A3, H723, H730)
 
+#ifdef H7_EXTERNAL_CORE_SUPPLY
+    HAL_PWREx_ConfigSupply(PWR_EXTERNAL_SOURCE_SUPPLY);
+#else
     HAL_PWREx_ConfigSupply(PWR_LDO_SUPPLY);
+#endif
 
     // Pre-configure voltage scale to PWR_REGULATOR_VOLTAGE_SCALE1.
     // SystemClockHSE_Config may configure PWR_REGULATOR_VOLTAGE_SCALE0.
