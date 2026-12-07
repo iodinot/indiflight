@@ -39,6 +39,7 @@
 #include "flight/trajectory_tracker.h"
 
 #if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+#include "fc/core.h"
 #include "fc/rc.h"
 #include "flight/ekf.h"
 #include "flight/failsafe.h"
@@ -138,6 +139,34 @@ void resetIterms(void) {
 }
 
 #if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+static bool localPositionSelected;
+static bool localHoldCommand;
+
+bool posCtlHasLocalHoldCommand(void)
+{
+    return localHoldCommand;
+}
+
+bool posCtlUpdateMode(timeUs_t current)
+{
+    const bool selected = ARMING_FLAG(ARMED) && FLIGHT_MODE(POSITION_MODE)
+        && !FLIGHT_MODE(NN_MODE | GPS_RESCUE_MODE | FAILSAFE_MODE | CATAPULT_MODE | LEARNER_MODE)
+        && !failsafeIsActive() && !isLaunchControlActive() && !isFlipOverAfterCrashActive();
+    if (selected == localPositionSelected) {
+        return false;
+    }
+
+    localPositionSelected = selected;
+#ifdef USE_TRAJECTORY_TRACKER
+    if (isActiveTrajectoryTracker()) {
+        stopTrajectoryTracker();
+    }
+#endif
+    // Commit the transition before either inner controller reads a setpoint.
+    updatePosCtl(current);
+    return true;
+}
+
 static bool posCtlLocalEstimateUsable(timeDelta_t poseAge)
 {
     return ekf_initialized && ekfConfig()->use_position_estimate
@@ -182,8 +211,6 @@ static void updateLocalPositionSticks(timeUs_t current, bool canCapture, bool he
 #endif
 
 #ifdef USE_LEGACY_PID_POSITION
-static bool localHoldCommand;
-
 bool posCtlCanCaptureLocalHold(timeUs_t now)
 {
     const timeDelta_t age = cmpTimeUs(now, extLatestMsgTime);
@@ -195,10 +222,6 @@ bool posCtlCanCaptureLocalHold(timeUs_t now)
     return posCtlLocalEstimateUsable(age) && age <= EXT_POS_TIMEOUT_US / 2;
 }
 
-bool posCtlHasLocalHoldCommand(void)
-{
-    return localHoldCommand;
-}
 #endif
 
 static void posGetAccSpNed(timeUs_t current, bool useVelocityXY, bool useVelocityZ, bool heightOnly);
@@ -215,7 +238,7 @@ void updatePosCtl(timeUs_t current) {
     static pos_setpoint_ned_t localTarget;
     static positionStickAxis_t horizontalStick;
     static positionStickAxis_t verticalStick;
-    const bool selected = FLIGHT_MODE(POSITION_MODE);
+    const bool selected = localPositionSelected;
     const bool armed = ARMING_FLAG(ARMED);
 #ifdef USE_PX4_EKF2
     static uint32_t referenceGeneration;
@@ -245,21 +268,24 @@ void updatePosCtl(timeUs_t current) {
         ;
     const positionHoldAction_e hold = positionHoldStep(&localHold, selected, armed, canCapture, haveFix, haveHeight);
     heightOnly = hold == POSITION_HOLD_KEEP_HEIGHT;
-#ifdef USE_LEGACY_PID_POSITION
     if (!selected || !armed) {
         localHoldCommand = false;
     } else if (hold == POSITION_HOLD_CAPTURE) {
         localHoldCommand = true;
     }
-#endif
     if (hold == POSITION_HOLD_CAPTURE) {
         localTarget = (pos_setpoint_ned_t) {
             .pos = posEstNed,
             .psi = getYawWithoutSingularity(),
             .trackPsi = true,
         };
-        horizontalStick = (positionStickAxis_t){0};
-        verticalStick = (positionStickAxis_t){0};
+        // A moving vehicle brakes before locking the current position on each axis.
+        horizontalStick = (positionStickAxis_t) {
+            .velocityActive = VEC3_XY_LENGTH(velEstNed) > POSITION_STICK_STOP_SPEED_MPS,
+        };
+        verticalStick = (positionStickAxis_t) {
+            .velocityActive = fabsf(velEstNed.V.Z) > POSITION_STICK_STOP_SPEED_MPS,
+        };
         resetIterms();
     }
     if (hold == POSITION_HOLD_CAPTURE || hold == POSITION_HOLD_KEEP || heightOnly) {
@@ -271,9 +297,12 @@ void updatePosCtl(timeUs_t current) {
         forceFallback = true;
         resetIterms();
     } else if (!selected && localTarget.trackPsi) {
-        // Do not leave a local hold command in the shared external target on mode exit.
+        // Discard the local target and its stick history before another mode uses the controller.
         posSetpointState = EXT_POS_NO_SIGNAL;
-        localTarget.trackPsi = false;
+        posSpNed = (pos_setpoint_ned_t){0};
+        localTarget = (pos_setpoint_ned_t){0};
+        horizontalStick = (positionStickAxis_t){0};
+        verticalStick = (positionStickAxis_t){0};
         resetIterms();
     }
 #endif

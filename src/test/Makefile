@@ -117,6 +117,17 @@ legacy_position_unittest_DEFINES := USE_LEGACY_PID_POSITION=
 
 position_sticks_unittest_SRC := $(USER_DIR)/flight/position_sticks.c
 
+position_reentry_unittest_SRC := \
+        $(USER_DIR)/flight/pos_ctl.c \
+        $(USER_DIR)/flight/position_sticks.c \
+        $(USER_DIR)/common/maths.c
+position_reentry_unittest_DEFINES := USE_POS_CTL= USE_GPS_PI= USE_INDI= USE_EKF= \
+        USE_POSITION_HOLD_ON_ENTRY= USE_LEGACY_PID_POSITION= USE_FLOW_COLD_START= \
+        USE_PX4_EKF2= USE_TRAJECTORY_TRACKER= AS_N_U=8 AS_N_V=6
+position_reentry_unittest_INCLUDE_DIRS := $(ROOT)/lib/main/pi-protocol/src \
+        $(ROOT)/lib/main/ActiveSetCtlAlloc/src/common
+
+
 alignsensor_unittest_SRC := \
 		$(USER_DIR)/sensors/boardalignment.c \
 		$(USER_DIR)/common/sensor_alignment.c \

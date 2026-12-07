@@ -92,8 +92,11 @@ extern fp_vector_t rateSpBodyFromPos;
 void resetIterms();
 void posCtlInit(void);
 void updatePosCtl(timeUs_t current);
-#ifdef USE_LEGACY_PID_POSITION
+#if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+bool posCtlUpdateMode(timeUs_t current);
 bool posCtlHasLocalHoldCommand(void);
+#endif
+#ifdef USE_LEGACY_PID_POSITION
 bool posCtlCanCaptureLocalHold(timeUs_t now);
 #endif
 void posGetAttSpNedAndSpfSpBody(timeUs_t current);

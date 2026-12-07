@@ -1610,6 +1610,18 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
     }
 #endif
 
+#ifdef USE_INDI
+#if defined(USE_POS_CTL) && defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+    static bool indiWasControlling;
+    const bool indiControlling = !FLIGHT_MODE(PID_MODE | NN_MODE);
+    const bool positionModeChanged = posCtlUpdateMode(currentTimeUs);
+    const bool refreshIndiSetpoints = positionModeChanged || (indiControlling && !indiWasControlling);
+    indiWasControlling = indiControlling;
+#else
+    const bool refreshIndiSetpoints = false;
+#endif
+#endif
+
 #ifdef USE_LEGACY_PID_POSITION
     bool positionTransition;
     if (FLIGHT_MODE(PID_MODE) && FLIGHT_MODE(POSITION_MODE) && ARMING_FLAG(ARMED)
@@ -1660,7 +1672,7 @@ FAST_CODE void taskMainInnerLoop(timeUs_t currentTimeUs)
 #endif
 #ifdef USE_INDI
     if (!FLIGHT_MODE(PID_MODE)) {
-        indiController(currentTimeUs);
+        indiController(currentTimeUs, refreshIndiSetpoints);
 
         for (int i = 0; i < numMotors; i++)
             motor_normalized[i] = constrainf(indiRun.d[i], 0., 1.);

@@ -84,8 +84,12 @@ FAST_DATA_ZERO_INIT indiRuntime_t indiRun;
 #ifdef STM32H7
 FAST_CODE
 #endif
-void indiController(timeUs_t current) {
-    if (flightModeFlags & ~(CATAPULT_MODE | LEARNER_MODE)) {
+void indiController(timeUs_t current, bool refreshSetpoints) {
+    if (refreshSetpoints) {
+        // Discard the setpoints cached across the previous control mode.
+        getSetpoints(current);
+        indiRun.attExecCounter = 1;
+    } else if (flightModeFlags & ~(CATAPULT_MODE | LEARNER_MODE)) {
         // any flight mode active other than catapult, learner or acro (acro is all off)?
         if ( ((++indiRun.attExecCounter)%indiRun.attRateDenom) == 1 ) {
             // rate limit attitude control
@@ -166,7 +170,11 @@ void getSetpoints(timeUs_t current) {
     } else
 #endif
 #ifdef USE_POS_CTL
+#if defined(USE_POSITION_HOLD_ON_ENTRY) && defined(USE_EKF)
+    if (FLIGHT_MODE(POSITION_MODE) ? posCtlHasLocalHoldCommand() : FLIGHT_MODE(VELOCITY_MODE)) {
+#else
     if (FLIGHT_MODE(POSITION_MODE) || FLIGHT_MODE(VELOCITY_MODE)) {
+#endif
         indiRun.attSpNed = attSpNedFromPos;
         indiRun.trackAttitudeYaw = posSpNed.trackPsi;
         indiRun.spfSpBody = spfSpBodyFromPos;
