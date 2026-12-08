@@ -1,5 +1,7 @@
 ![Indiflight](docs/assets/images/IndiflightLogoFull.png)
 
+[Sparrone0 固件修改、构建和验证](docs/Sparrone0.md)
+
 This is a direct fork of the 4.4-maintenance branch of Betaflight, implementing an Incremental Nonlinear Dynamic Inversion controller. Also, UART serial telemetry and uplink is improved, so that offboard position estimation via optical cameras, or even offboard control is possible. This version is meant as research software into the control of UAV and is extremely experimental: you will probably hurt yourself or others if you just flash it and expect it to work.
 
 Supporting software:
