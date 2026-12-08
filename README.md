@@ -1,6 +1,28 @@
-![Indiflight](docs/assets/images/IndiflightLogoFull.png)
+# Sparrone0 · IndiFlight
 
-[Sparrone0 固件修改、构建和验证](docs/Sparrone0.md)
+Sparrone0 在 TU Delft 的 IndiFlight 研究固件上增加了两款 STM32H743 板卡支持、室内定位和板上神经网络控制。原项目提供 INDI 控制器和串口位姿接口，以下改动均以 `tudelft/indiflight` 的 `15b7626` 为比较基线。[上游基线](https://github.com/tudelft/indiflight/tree/15b762626a35be4be4c9af92d138072ed36911f3) · [Sparrone0 固件分支](https://github.com/iodinot/indiflight/tree/sparrone0/firmware) · [构建与验证](docs/Sparrone0.md)
+
+## 相对上游的改进
+
+1. **DM-FC01 移植 PX4 EKF2。** 飞控将陀螺仪和加速度计按各自采样时间积分，把增量角和增量速度送入 PX4 v1.16.0 的单实例估计器。使用动捕或 VIO 时，EKF2 融合外部水平位置、高度、速度和偏航。使用光流时，由光流辅助水平运动估计，测距提供高度参考。输出预测器把姿态、速度和位置推算到当前 IMU 时刻，供飞控控制链读取。该配置关闭气压计、GNSS 和磁罗盘融合。[PX4 源码版本](https://github.com/PX4/PX4-Autopilot/tree/6ea3539157ca358c70a515878b77077af7d4611d) · [EKF2 适配层](ekf2-lib/indiflight_ekf2.cpp) · [飞控调度与输出](src/main/flight/px4_navigation.c)
+
+2. **回移 Betaflight 4.5 的 EzLanding 混控。** 上游 IndiFlight 基于 Betaflight 4.4 维护线。本分支按功能引入了 Betaflight 的油门相关 EzLanding 算法。手动降落时，如果姿态修正要求混控器抬高总油门，算法会限制这部分增量；飞手加大姿态杆偏转时，可用的修正幅度随之增大。实现通过 `mixer_type = EZLANDING` 选择，默认值为 `LEGACY`。Legacy PID 的 Position 模式有独立的推力处理路径。[Betaflight PR #12094](https://github.com/betaflight/betaflight/pull/12094) · [混控实现](src/main/flight/mixer_ezlanding.h) · [生效条件](src/main/flight/mixer.c)
+
+3. **支持四种室内定位输入。** 飞控可接收经 MSP 转发的动捕或外部 VIO，也可直接从串口接收微空 VIO 里程计或 MTF-01P 光流与测距。飞控在启动时选择主源；等待主源超时后，可在备用传感器数据有效时选用机载来源。同次启动会保留已选来源，避免切入另一套局部坐标。微空 VIO 在地面失跟后，固件支持在锁定状态下重建定位原点。[选源与融合](src/main/flight/px4_navigation.c) · [微空 VIO](src/main/io/micovio.c) · [MTF-01P](src/main/io/mtf01p.c)
+
+4. **Position 支持速度摇杆和 Legacy PID 内环。** 水平杆按当前航向生成水平目标速度，油门杆以中位为零竖直速度。水平杆回中后先减速，速度降下来并稳定后再捕获保持点。切出 Position 后重新进入时，控制器按当前位置重新捕获目标。接入 Legacy PID 时，用标定的悬停油门把外环推力换算为电机油门，并补偿倾斜造成的竖直推力损失。[摇杆逻辑](src/main/flight/position_sticks.c) · [推力换算](src/main/flight/legacy_position.c) · [重复进模回归](src/test/unit/position_reentry_unittest.cc)
+
+5. **Jetson NX 与 H743 分担视觉策略推理。** 视觉策略在 NX 上编码深度图，经 USB MSP 将带时间戳的特征送入 H743。飞控侧组装目标相对位置、机体系速度、重力方向、角速度和四路机械转速，运行剩余网络并生成四路电机指令。遥控器三档分别选择停算、影子推理和有条件接管。飞控锁定时可通过 MSP 更新已支持网络结构的权重，按长度和 CRC 校验后再选用。[观测定义](src/main/flight/policy_observation.c) · [视觉特征接口](src/main/flight/visual_feature.c) · [权重管理](src/main/flight/policy_bank.c) · [接管与退出](src/main/flight/policy_shadow.c)
+
+6. **适配 NXTPX4V2 和达妙 DM-FC01，改进记录与诊断。** 增加两块板的外设映射和 BMI088 驱动。H7 的 SDIO 写卡路径处理 DMA 传输状态，飞控锁定后支持按块导出 TF 卡上的 Blackbox 日志。USB CDC 增加接收缓冲及断开重连处理。DM-FC01 还通过 MSP 提供 EKF2 的融合时间、创新量、拒绝状态和复位计数，便于排查定位失效。[NXTPX4V2 配置](src/main/target/NXTPX4V2/target.h) · [DM-FC01 配置](src/main/target/DMFC01/target.h) · [日志导出](src/main/blackbox/blackbox_sd_export.c) · [EKF2 诊断接口](src/main/flight/px4_debug.h)
+
+## 验证范围
+
+发布记录覆盖 DM-FC01 固件编译和链接，以及 11 组共 70 项主机回归。本次文档核对还单独运行了 EzLanding 的场景与边界测试。以上结果覆盖构建和相应代码行为；实飞性能需结合具体机体、传感器和配置评估。[验证项目与复现命令](docs/Sparrone0.md) · [EzLanding 测试](src/test/unit/mixer_ezlanding_smoke.c)
+
+## 上游 IndiFlight 项目说明
+
+![Indiflight](docs/assets/images/IndiflightLogoFull.png)
 
 This is a direct fork of the 4.4-maintenance branch of Betaflight, implementing an Incremental Nonlinear Dynamic Inversion controller. Also, UART serial telemetry and uplink is improved, so that offboard position estimation via optical cameras, or even offboard control is possible. This version is meant as research software into the control of UAV and is extremely experimental: you will probably hurt yourself or others if you just flash it and expect it to work.
 
