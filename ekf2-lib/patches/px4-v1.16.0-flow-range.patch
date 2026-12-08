@@ -1,0 +1,48 @@
+--- a/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp
++++ b/src/modules/ekf2/EKF/aid_sources/optical_flow/optical_flow_control.cpp
+@@ -144,7 +144,15 @@
+ 					       && !flow_sample.flow_rate.longerThan(_flow_max_rate)
+ 					       && !flow_compensated.longerThan(_flow_max_rate);
+ 
++		// With range as the vertical datum, the terrain state is held fixed.
++		// A recently fused range constrains HAGL directly in this configuration.
++		bool range_datum_valid = false;
++#if defined(CONFIG_EKF2_RANGE_FINDER)
++		range_datum_valid = _height_sensor_ref == HeightSensor::RANGE && _control_status.flags.rng_hgt
++				    && isRecent(_aid_src_rng_hgt.time_last_fuse, 2 * estimator::sensor::RNG_MAX_INTERVAL);
++#endif
+ 		const bool continuing_conditions_passing = (_params.flow_ctrl == 1)
++				&& (_height_sensor_ref != HeightSensor::RANGE || range_datum_valid)
+ 				&& _control_status.flags.tilt_align
+ 				&& is_within_sensor_dist;
+ 
+@@ -153,7 +161,7 @@
+ 				&& is_magnitude_good
+ 				&& is_tilt_good
+ 				&& (_flow_counter > 10)
+-				&& (isTerrainEstimateValid() || isHorizontalAidingActive())
++				&& (range_datum_valid || isTerrainEstimateValid() || isHorizontalAidingActive())
+ 				&& isTimedOut(_aid_src_optical_flow.time_last_fuse, (uint64_t)2e6); // Prevent rapid switching
+ 
+ 		// If the height is relative to the ground, terrain height cannot be observed.
+--- a/src/modules/ekf2/EKF/aid_sources/range_finder/range_height_control.cpp
++++ b/src/modules/ekf2/EKF/aid_sources/range_finder/range_height_control.cpp
+@@ -81,6 +81,7 @@
+ 			// If we are supposed to be using range finder data but have bad range measurements
+ 			// and are on the ground, then synthesise a measurement at the expected on ground value
+ 			if (!_control_status.flags.in_air
++			    && _params.height_sensor_ref != static_cast<int32_t>(HeightSensor::RANGE)
+ 			    && _range_sensor.isRegularlySendingData()
+ 			    && _range_sensor.isDataReady()) {
+ 
+--- a/src/modules/ekf2/EKF/aid_sources/range_finder/sensor_range_finder.cpp
++++ b/src/modules/ekf2/EKF/aid_sources/range_finder/sensor_range_finder.cpp
+@@ -127,7 +127,7 @@
+ 
+ 	// Check for "stuck" range finder measurements when range was not valid for certain period
+ 	// This handles a failure mode observed with some lidar sensors
+-	if (((_sample.time_us - _time_last_valid_us) > (uint64_t)10e6)) {
++	if (_time_last_valid_us != 0 && (_sample.time_us - _time_last_valid_us) > (uint64_t)10e6) {
+ 
+ 		// require a variance of rangefinder values to check for "stuck" measurements
+ 		if (_stuck_max_val - _stuck_min_val > _stuck_threshold) {

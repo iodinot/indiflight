@@ -101,6 +101,8 @@ ekf_config_migration_unittest_DEFINES := USE_EKF= USE_EKF_CONFIG_MIGRATION= USE_
 policy_switch_unittest_SRC := $(USER_DIR)/flight/policy_shadow.c $(USER_DIR)/flight/sparrone0_policy.c $(USER_DIR)/common/streambuf.c
 policy_route_unittest_SRC := $(policy_switch_unittest_SRC) $(addprefix $(USER_DIR)/flight/,policy_bank.c column_head.c column_shadow.c visual_feature.c)
 policy_route_unittest_DEFINES := USE_POLICY_BANK=
+policy_direct_route_unittest_SRC := $(policy_route_unittest_SRC)
+policy_direct_route_unittest_DEFINES := $(policy_route_unittest_DEFINES)
 
 policy_observation_unittest_SRC := \
         $(USER_DIR)/flight/policy_observation.c \
