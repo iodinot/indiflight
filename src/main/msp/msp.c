@@ -101,6 +101,9 @@
 #include "io/external_pos.h"
 #ifdef USE_EKF
 #include "flight/ekf.h"
+#ifdef USE_PX4_EKF2
+#include "flight/px4_debug.h"
+#endif
 #include "flight/policy_observation.h"
 #include "flight/policy_shadow.h"
 #include "flight/column_shadow.h"
@@ -4381,6 +4384,42 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
         sbufWriteU8(dst, 0);
 #endif
 #ifdef USE_EKF
+#ifdef USE_PX4_EKF2
+    } else if (cmdMSP == MSP2_INDI_EKF2) {
+        if (!mspPostProcessFn || srcDesc < 0 || srcDesc != getMspSerialPortDescriptor(SERIAL_PORT_USB_VCP)
+            || sbufBytesRemaining(src) < 1) return MSP_RESULT_ERROR;
+        const uint8_t page = sbufReadU8(src);
+        const int remaining = sbufBytesRemaining(src);
+        sbufWriteU8(dst, 1);
+        sbufWriteU8(dst, page == 4 ? 3 : page);
+        if (page == 0 && !remaining) {
+            px4DebugInput_t input;
+            px4DebugReadInput(&input);
+            sbufWriteData(dst, &input, sizeof(input));
+        } else if (page == 1 && !remaining) {
+            px4DebugState_t state;
+            px4DebugReadState(&state);
+            sbufWriteData(dst, &state, sizeof(state));
+        } else if (page == 2 && !remaining) {
+            ifekf_aid_debug_t aids[IFEKF_AID_COUNT];
+            uint32_t faults;
+            ifekf_read_aids(aids, &faults);
+            sbufWriteU32(dst, faults);
+            sbufWriteData(dst, aids, sizeof(aids));
+        } else if ((page == 3 && !remaining) || (page == 4 && remaining == 4 + sizeof(ifekf_tuning_t))) {
+            if (page == 4) {
+                const uint32_t revision = sbufReadU32(src);
+                ifekf_tuning_t tuning;
+                sbufReadData(src, &tuning, sizeof(tuning));
+                if (!px4DebugSetConfig(revision, &tuning)) return MSP_RESULT_ERROR;
+            }
+            px4DebugConfig_t config;
+            px4DebugReadConfig(&config);
+            sbufWriteData(dst, &config, sizeof(config));
+        } else {
+            return MSP_RESULT_ERROR;
+        }
+#endif
     } else if (cmdMSP == MSP2_INDI_EKF_POSITION) {
         if (sbufBytesRemaining(src) != 0) {
             ret = MSP_RESULT_ERROR;

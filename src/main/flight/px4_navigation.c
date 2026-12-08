@@ -15,6 +15,7 @@
 #include "indiflight_ekf2.h"
 #include "px4_imu.h"
 #include "flow_gyro_window.h"
+#include "px4_debug.h"
 
 // Preserve the on-flash parameter group layout and legacy CLI readers.
 PG_REGISTER_WITH_RESET_TEMPLATE(ekfConfig_t, ekfConfig, PG_EKF_CONFIG, 0);
@@ -42,6 +43,58 @@ typedef struct {
 static imuIntegral_t gyroSum, accelSum;
 static uint8_t clippedAxes;
 static uint64_t lastPairUs, lastAidedHorizon;
+
+static px4DebugInput_t debugInput;
+static uint32_t tuningRevision;
+
+void px4DebugReadInput(px4DebugInput_t *out)
+{
+    *out = debugInput;
+}
+
+void px4DebugReadState(px4DebugState_t *out)
+{
+    *out = (px4DebugState_t){
+        .sampleUs = estimate.time_us,
+        .horizonUs = estimate.fusion_horizon_us,
+        .source = nav.source,
+        .generation = nav.generation,
+        .flags = (running ? 1 : 0) | (estimate.attitude_valid ? 2 : 0) |
+            (estimate.xy_valid ? 4 : 0) | (estimate.z_valid ? 8 : 0) |
+            (estimate.vz_valid ? 16 : 0) | (nav.valid ? 32 : 0) |
+            (ekf_initialized ? 64 : 0) | (estimate.terrain_valid ? 128 : 0),
+        .fusion = estimate.ev_xy | (estimate.ev_height << 1) | (estimate.ev_vel << 2) |
+            (estimate.ev_yaw << 3) | (estimate.flow << 4) | (estimate.range_height << 5),
+        .xyResets = estimate.xy_resets,
+        .zResets = estimate.z_resets,
+        .attitudeResets = estimate.quat_resets,
+        .hagl = estimate.hagl,
+    };
+    memcpy(out->pos, estimate.pos, sizeof(out->pos));
+    memcpy(out->vel, estimate.vel, sizeof(out->vel));
+    memcpy(out->quat, estimate.quat_wxyz, sizeof(out->quat));
+    memcpy(out->accelBias, estimate.accel_bias, sizeof(out->accelBias));
+    memcpy(out->gyroBias, estimate.gyro_bias, sizeof(out->gyroBias));
+}
+
+void px4DebugReadConfig(px4DebugConfig_t *out)
+{
+    *out = (px4DebugConfig_t){ .revision = tuningRevision, .pending = resetRequested };
+    ifekf_get_tuning(&out->tuning);
+}
+
+bool px4DebugSetConfig(uint32_t revision, const ifekf_tuning_t *tuning)
+{
+    if (ARMING_FLAG(ARMED) || revision != tuningRevision) return false;
+    ifekf_tuning_t current;
+    ifekf_get_tuning(&current);
+    if (!memcmp(&current, tuning, sizeof(current))) return true;
+    if (!ifekf_set_tuning(tuning)) return false;
+    tuningRevision++;
+    ekf_initialized = nav.valid = heightReady = false;
+    resetRequested = true;
+    return true;
+}
 
 static void integrate(imuIntegral_t *s, uint32_t now, const float sample[3], float scale)
 {
@@ -153,6 +206,7 @@ static void discardFilter(void)
     rateCount = 0;
     everUsable = false;
     estimate = (ifekf_state_t){0};
+    debugInput = (px4DebugInput_t){0};
     ++nav.generation;
     imuInvalidateEkfAttitude();
 }
@@ -185,6 +239,9 @@ static void submitFlow(uint32_t now)
         uint64_t stamp = now64 - rangeAge;
         if (ifekf_range(stamp, .001f * s->range.value[0], (int8_t)((s->range.quality * 100 + 254) / 255))) {
             lastRangeUs = stamp;
+            debugInput.rangeUs = stamp;
+            debugInput.rangeM = .001f * s->range.value[0];
+            debugInput.rangeQuality = (s->range.quality * 100 + 254) / 255;
             rangeFrame = s->range.frames;
         }
     }
@@ -203,7 +260,13 @@ static void submitFlow(uint32_t now)
     const float gyroXY[2] = {-p, -q};
     const float los[2] = {-.001945208f*x - .000077862f*y - p, .000206916f*x - .002047962f*y - q};
     const uint64_t mid = now64 - (now - f->receivedAtUs) - FLOW_END_LAG_US - f->intervalUs / 2;
-    if (ifekf_flow_with_gyro(mid, los, gyroXY, f->quality) && (flags & MTF01P_FLOW_QUALITY_OK)) lastFlowUs = mid;
+    if (ifekf_flow_with_gyro(mid, los, gyroXY, f->quality)) {
+        if (flags & MTF01P_FLOW_QUALITY_OK) lastFlowUs = mid;
+        debugInput.flowUs = mid;
+        debugInput.flowQuality = f->quality;
+        memcpy(debugInput.los, los, sizeof(los));
+        memcpy(debugInput.flowGyro, gyroXY, sizeof(gyroXY));
+    }
 }
 
 static void submitOdometry(uint32_t now)
@@ -223,7 +286,19 @@ static void submitOdometry(uint32_t now)
         s.vel_var[k] = extPoseMeta.variance[3+k] > 0 ? extPoseMeta.variance[3+k] : .04f;
         s.att_var[k] = extPoseMeta.variance[6+k] > 0 ? extPoseMeta.variance[6+k] : .01f;
     }
-    if (ifekf_odometry(activeSource, &s)) lastEvUs = s.time_us;
+    if (ifekf_odometry(activeSource, &s)) {
+        lastEvUs = s.time_us;
+        debugInput.evUs = s.time_us;
+        debugInput.evReceiveUs = extLatestMsgTime;
+        debugInput.evQuality = s.quality;
+        debugInput.evReset = s.reset_counter;
+        memcpy(debugInput.evPos, s.pos, sizeof(s.pos));
+        memcpy(debugInput.evVel, s.vel, sizeof(s.vel));
+        memcpy(debugInput.evQuat, s.quat_wxyz, sizeof(s.quat_wxyz));
+        memcpy(debugInput.evVariance, s.pos_var, sizeof(s.pos_var));
+        memcpy(debugInput.evVariance + 3, s.vel_var, sizeof(s.vel_var));
+        memcpy(debugInput.evVariance + 6, s.att_var, sizeof(s.att_var));
+    }
 }
 
 static bool fusedRecently(uint64_t stamp, uint32_t interval)
@@ -317,6 +392,12 @@ void updateEkf(timeUs_t tick)
     const uint64_t stamp = now64 - (now - gyroSum.stamp);
     if (!ifekf_imu(stamp, gyroSum.integral, gyroSum.duration * 1e-6f,
                    accelSum.integral, accelSum.duration * 1e-6f, clippedAxes)) { discardFilter(); return; }
+    debugInput.imuUs = stamp;
+    debugInput.gyroDtUs = gyroSum.duration;
+    debugInput.accelDtUs = accelSum.duration;
+    debugInput.clip = clippedAxes;
+    memcpy(debugInput.deltaAngle, gyroSum.integral, sizeof(gyroSum.integral));
+    memcpy(debugInput.deltaVelocity, accelSum.integral, sizeof(accelSum.integral));
     gyroSum.duration = accelSum.duration = 0;
     memset(gyroSum.integral, 0, sizeof(gyroSum.integral));
     memset(accelSum.integral, 0, sizeof(accelSum.integral));

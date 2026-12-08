@@ -9,6 +9,16 @@ Ekf *filter;
 ifekf_config_t config;
 uint64_t imu_time, ev_time, flow_time, range_time, motion_time;
 
+constexpr estimator::parameters defaults{};
+ifekf_tuning_t tuning{0.f, defaults.ev_pos_noise, defaults.ev_vel_noise,
+                     defaults.ev_pos_innov_gate, defaults.ev_vel_innov_gate,
+                     defaults.heading_innov_gate};
+
+bool inRange(float value, float low, float high)
+{
+    return std::isfinite(value) && value >= low && value <= high;
+}
+
 bool finite3(const float *v)
 {
     return v && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
@@ -26,6 +36,56 @@ bool admission(uint64_t stamp, uint64_t previous)
     return filter && stamp > previous && stamp <= imu_time;
 }
 }
+void ifekf_get_tuning(ifekf_tuning_t *out) { *out = tuning; }
+
+bool ifekf_set_tuning(const ifekf_tuning_t *value)
+{
+    if (!inRange(value->ev_delay_ms, 0.f, 30.f) ||
+        !inRange(value->ev_pos_noise, .01f, 2.f) ||
+        !inRange(value->ev_vel_noise, .01f, 3.f) ||
+        !inRange(value->ev_pos_gate, 1.f, 10.f) ||
+        !inRange(value->ev_vel_gate, 1.f, 10.f) ||
+        !inRange(value->heading_gate, 1.f, 10.f)) return false;
+
+    tuning = *value;
+    return true;
+}
+
+template<typename Aid>
+static void copyAid(ifekf_aid_debug_t &out, const Aid &aid, const float *innovation,
+                    const float *test_ratio, unsigned axes)
+{
+    out = {};
+    out.sample_us = aid.timestamp_sample;
+    out.last_fuse_us = aid.time_last_fuse;
+    out.flags = (aid.timestamp_sample ? 1 : 0) | (aid.fused ? 2 : 0) |
+                (aid.innovation_rejected ? 4 : 0);
+    for (unsigned axis = 0; axis < axes; ++axis) {
+        out.innovation[axis] = innovation[axis];
+        out.test_ratio[axis] = test_ratio[axis];
+    }
+}
+
+void ifekf_read_aids(ifekf_aid_debug_t *aids, uint32_t *faults)
+{
+    *faults = 0;
+    for (unsigned i = 0; i < IFEKF_AID_COUNT; ++i) aids[i] = {};
+    if (!filter) return;
+    *faults = filter->fault_status().value;
+    const auto &xy = filter->aid_src_ev_pos();
+    const auto &z = filter->aid_src_ev_hgt();
+    const auto &vel = filter->aid_src_ev_vel();
+    const auto &yaw = filter->aid_src_ev_yaw();
+    const auto &flow = filter->aid_src_optical_flow();
+    const auto &range = filter->aid_src_rng_hgt();
+    copyAid(aids[IFEKF_EV_XY], xy, xy.innovation, xy.test_ratio, 2);
+    copyAid(aids[IFEKF_EV_Z], z, &z.innovation, &z.test_ratio, 1);
+    copyAid(aids[IFEKF_EV_VEL], vel, vel.innovation, vel.test_ratio, 3);
+    copyAid(aids[IFEKF_EV_YAW], yaw, &yaw.innovation, &yaw.test_ratio, 1);
+    copyAid(aids[IFEKF_OPT_FLOW], flow, flow.innovation, flow.test_ratio, 2);
+    copyAid(aids[IFEKF_RANGE], range, &range.innovation, &range.test_ratio, 1);
+}
+
 bool ifekf_select(const ifekf_config_t *cfg)
 {
     if (!filter || !cfg || cfg->source < IFEKF_WAIT || cfg->source > IFEKF_FLOW ||
@@ -39,7 +99,12 @@ bool ifekf_select(const ifekf_config_t *cfg)
     // The boot source manager owns input selection. The bridge supplies sampling times.
     p.ev_ctrl = flow || cfg->source == IFEKF_WAIT ? 0 : (int(estimator::EvCtrl::HPOS) | int(estimator::EvCtrl::VPOS)
                           | int(estimator::EvCtrl::VEL) | int(estimator::EvCtrl::YAW));
-    p.ev_delay_ms = 0;
+    p.ev_delay_ms = tuning.ev_delay_ms;
+    p.ev_pos_noise = tuning.ev_pos_noise;
+    p.ev_vel_noise = tuning.ev_vel_noise;
+    p.ev_pos_innov_gate = tuning.ev_pos_gate;
+    p.ev_vel_innov_gate = tuning.ev_vel_gate;
+    p.heading_innov_gate = tuning.heading_gate;
     p.delay_max_ms = 160.f; // NX accepts up to 120 ms capture age, plus FC parsing and scheduling.
     p.flow_delay_ms = 0;
     p.range_delay_ms = 0;

@@ -34,6 +34,20 @@ typedef struct {
     uint64_t ev_velocity_fuse_us, ev_yaw_fuse_us;
 } ifekf_state_t;
 
+// All debug payload fields are 32-bit little endian on DMFC01.
+typedef struct {
+    float ev_delay_ms, ev_pos_noise, ev_vel_noise, ev_pos_gate, ev_vel_gate, heading_gate;
+} ifekf_tuning_t;
+
+typedef struct {
+    uint32_t sample_us, last_fuse_us, flags;
+    float innovation[3], test_ratio[3];
+} ifekf_aid_debug_t;
+
+enum { IFEKF_EV_XY, IFEKF_EV_Z, IFEKF_EV_VEL, IFEKF_EV_YAW, IFEKF_OPT_FLOW, IFEKF_RANGE, IFEKF_AID_COUNT };
+void ifekf_get_tuning(ifekf_tuning_t *out);
+bool ifekf_set_tuning(const ifekf_tuning_t *tuning);
+void ifekf_read_aids(ifekf_aid_debug_t *aids, uint32_t *faults);
 // Single instance. All calls must come from the estimator's scheduler context.
 bool ifekf_init(const ifekf_config_t *config, uint64_t now);
 bool ifekf_select(const ifekf_config_t *config);
